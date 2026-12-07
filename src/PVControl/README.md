@@ -269,6 +269,18 @@ The simulation plans until the end of tomorrow, but tomorrow's EPEX prices only 
 | `sensor.pv_control_battery_avg_cost_per_kwh` | Average cost per kWh stored in the battery: each charged kWh split by source (PV free, grid at the import price), blended into the stored energy — the same calculation as the loads' `total_cost` |
 | `sensor.pv_control_<slug>_total_cost` (`CostMeters`) | Cumulative cost of a consumer's energy counter (€): each increase priced by the house's source mix of the moment — every consumer in the house gets the same PV/grid/battery shares; PV free, grid at the import price, battery at its average cost ÷ the round trip. Configured: `heatpump` (total = heating + warm water + standby), `heatpump_heat`, `heatpump_ww`; the energy totals are the heat pump's own counters in HA |
 
+**The totals** (the sums above, the cost meters, a load's total energy and cost) are PVControl's own: kept in memory and
+written on every change to `totals.json` in the plugin's folder (flushed to disk, replaced in one step; kept by the
+deploy). The sensors only show them. At a start each total begins from the file; a total the file doesn't have from HA's
+state if that is a number, otherwise what is booked waits on top until a start value is known (a total new to the file —
+or still without a number 2 minutes into the start — begins at 0). An unreadable HA state never resets a total.
+**Correcting a total by hand:** a value set in HA is overwritten by the next booking. Stop the NetDaemon add-on, change
+the value in `totals.json` (or remove its line and set the sensor's state in HA, which then seeds it), start it again.
+
+**A start without price data** (HA itself still starting, e.g. after a power cut): PVControl waits up to 2 minutes for a
+price sensor to have data, then starts with the held prices (health shows it) and takes the live prices each cycle once
+the sensors have them.
+
 ## Battery / forecast entities
 
 | Entity | Description |

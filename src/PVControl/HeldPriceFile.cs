@@ -23,9 +23,7 @@ namespace NetDeamon.apps.PVControl
     /// <param name="export">The export's own netto prices (empty unless the export tariff has its own market).</param>
     public static void Save(string path, PriceList import, PriceList export)
     {
-      string tmp = path + ".tmp";
-      File.WriteAllText(tmp, JsonSerializer.Serialize(new Content(import.ToList(), export.ToList())));
-      File.Move(tmp, path, overwrite: true);
+      AppFiles.WriteAtomic(path, JsonSerializer.Serialize(new Content(import.ToList(), export.ToList())));
     }
 
     /// <summary>Reads the lists.</summary>

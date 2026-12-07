@@ -163,11 +163,15 @@ namespace NetDeamon.apps.PVControl.Managers
       }
     }
 
-    // ── Energy/cost running totals (maintained in memory; persisted to HA on each update) ───
-    /// <summary>Accumulated kWh delivered to this load since the app was last reset. Written to HA each update.</summary>
-    public float TotalEnergyKwh { get; set; }
-    /// <summary>Accumulated cost (€) for energy delivered to this load. Written to HA each update.</summary>
-    public float TotalCostEur { get; set; }
+    // ── Energy/cost running totals (RunningTotal: kept in memory, saved by the TotalStore, shown in HA) ───
+    /// <summary>Accumulated kWh delivered to this load.</summary>
+    public RunningTotal EnergyTotal => _energyTotal ??= new($"sensor.pv_control_{Slug}_total_energy", 0, 100_000);
+    private RunningTotal? _energyTotal;
+    /// <summary>Accumulated cost (€) for energy delivered to this load.</summary>
+    public RunningTotal CostTotal => _costTotal ??= new($"sensor.pv_control_{Slug}_total_cost", 0, 1_000_000);
+    private RunningTotal? _costTotal;
+    /// <summary>Accumulated kWh (what was added so far while the start value isn't known).</summary>
+    public float TotalEnergyKwh => (float)EnergyTotal.Current;
 
     // ── Simulation output — written by HouseEnergy.FindLoadWindow ──────────────────────────
     /// <summary>True when this load should be running now according to the simulation oracle.</summary>

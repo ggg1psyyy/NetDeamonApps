@@ -13,7 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PUBLISH = os.path.join(ROOT, 'src', 'Host', 'bin', 'Release', 'net10.0', 'publish')
 HA_FILES = os.path.join(ROOT, 'src', 'PVControl', 'HA')
 # Never overwritten in the add-on folder: the live settings and every app's data.
-KEEP = ['appsettings*.json', '*.db', '*.db-shm', '*.db-wal', '*.db.bak*', 'held_prices.json', '*.yaml.bak-*']
+KEEP = ['appsettings*.json', '*.db', '*.db-shm', '*.db-wal', '*.db.bak*', 'held_prices.json', 'totals.json', '*.yaml.bak-*']
 # Live app configs kept per plugin before a deploy overwrites them (<App>.yaml.bak-<time>: not *.yaml, NetDaemon
 # doesn't read it); the real YAMLs aren't in git, these copies are their history.
 YAML_BACKUPS = 10

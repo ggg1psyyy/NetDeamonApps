@@ -163,6 +163,23 @@ namespace NetDeamon.apps.PVControl
     public BatteryState Battery { get; }
     /// <summary>Energy cost sums and the battery's average cost.</summary>
     public CostTracker Costs { get; }
+
+    /// <summary>The totals' own copy (set by PVControl at the start; null = none, as in tests).</summary>
+    public TotalStore? Totals { get; set; }
+
+    /// <summary>Publishes a total once its start value is known (seeding it from HA's state if the file didn't have it)
+    /// and saves the totals.</summary>
+    /// <param name="total">The total.</param>
+    /// <param name="entity">Its sensor; null = not shown.</param>
+    private async Task PublishTotalAsync(RunningTotal total, NetDaemon.HassModel.Entities.Entity? entity)
+    {
+      if (entity is null) return;
+      Totals?.SeedFromHa(total, entity.State);
+      if (total.Value is not { } v) return;
+      await PVCC_EntityManager.SetStateAsync(entity.EntityId, TotalStore.Format(v));
+      if (Totals?.Save() is { } error)
+        PVCC_Logger.LogWarning("Totals not saved: {Error}", error);
+    }
     /// <summary>Midnight snapshot of the predictions, to compare with what happened.</summary>
     public DailySnapshots Snapshots { get; }
 
@@ -340,12 +357,10 @@ namespace NetDeamon.apps.PVControl
 
           // Maintain totals in memory — never read back from the entity to avoid the
           // MQTT read-modify-write race that causes exponential accumulation.
-          schedLoad.TotalEnergyKwh += diff;
-          schedLoad.TotalCostEur   += diff * effectivePrice;
-          if (schedLoad.TotalEnergyKwhEntity is not null)
-            await PVCC_EntityManager.SetStateAsync(schedLoad.TotalEnergyKwhEntity.EntityId, schedLoad.TotalEnergyKwh.ToString(CultureInfo.InvariantCulture));
-          if (schedLoad.TotalCostEurEntity is not null)
-            await PVCC_EntityManager.SetStateAsync(schedLoad.TotalCostEurEntity.EntityId, schedLoad.TotalCostEur.ToString(CultureInfo.InvariantCulture));
+          schedLoad.EnergyTotal.Add(diff);
+          schedLoad.CostTotal.Add(diff * effectivePrice);
+          await PublishTotalAsync(schedLoad.EnergyTotal, schedLoad.TotalEnergyKwhEntity);
+          await PublishTotalAsync(schedLoad.CostTotal, schedLoad.TotalCostEurEntity);
           await LearnEnergyPerLevelAsync(schedLoad);
         }
         schedLoad.LastEnergySum = energy;
@@ -359,8 +374,8 @@ namespace NetDeamon.apps.PVControl
           PricePerKwh(SourceShares.ForLoad(_houseLoadAverage.GetAverage(), Battery.CurrentAverageBatteryChargeDischargePower, CurrentAverageGridPower)));
         if (skipped > 0)
           PVCC_Logger.LogWarning("Ignoring implausibly large energy step {Diff:F3} kWh for {Name} — likely counter glitch", skipped, meter.Config.Name);
-        if (booked > 0 && meter.TotalCostEurEntity is not null)
-          await PVCC_EntityManager.SetStateAsync(meter.TotalCostEurEntity.EntityId, meter.TotalCostEur.ToString(CultureInfo.InvariantCulture));
+        if (booked > 0)
+          await PublishTotalAsync(meter.Total, meter.TotalCostEurEntity);
       }
       if (entity.EntityId == PVCC_Config.CurrentGridPowerEntity?.EntityId && PVCC_Config.CurrentGridPowerEntity.TryGetStateValue(out int grid))
       {

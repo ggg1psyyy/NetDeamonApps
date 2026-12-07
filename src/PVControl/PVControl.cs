@@ -128,7 +128,12 @@ namespace NetDeamon.apps.PVControl
       // NetDaemon's cache can hold a value older than HA's after a (re)connect (SettledHaContext): re-read before
       // anything is restored or decided, and once more when HA's start has settled.
       await SettleStatesAsync("start", cancellationToken);
-      PVCC_Scheduler.Schedule(SettleAgainAfter, () => _ = SettleStatesAsync("settled", CancellationToken.None));
+      PVCC_Scheduler.Schedule(SettleAgainAfter, () =>
+      {
+        _ = SettleStatesAsync("settled", CancellationToken.None);
+        _startSettled = true;                                       // a total HA still has no number for is a new one
+        if (_house?.Totals is { } totals) totals.Settled = true;
+      });
 
       int waitSeconds = 0;
       while (!PVCC_Config.BatterySoCEntity.TryGetStateValue<int>(out _))
@@ -140,12 +145,28 @@ namespace NetDeamon.apps.PVControl
         waitSeconds++;
       }
 
+      // The prices: at a start with HA itself still starting the price sensors may have no data yet — wait for them a
+      // while, then go on with the held prices (health shows it); each cycle reads the sensors again.
+      for (int s = 0; s < (int)PriceWaitAtStart.TotalSeconds && !HasPriceData(); s++)
+      {
+        if (s % 30 == 0)
+          PVCC_Logger.LogWarning("Waiting for price data from {Entities} ({Seconds}s so far)",
+            string.Join(", ", PVCC_Config.CurrentImportPriceEntities?.Select(e => e.EntityId) ?? []), s);
+        await Task.Delay(1000, cancellationToken);
+      }
+      if (!HasPriceData())
+        PVCC_Logger.LogWarning("No price data after {Seconds}s: starting with the held prices", (int)PriceWaitAtStart.TotalSeconds);
+
       foreach (var id in RetiredEntities)
       {
         if (new Entity(PVCC_HaContext, id).State != null)
           await PVCC_EntityManager.RemoveAsync(id);
       }
       _house = new HouseEnergy();
+      // The totals' own copy (file → HA → wait): before the entities are registered, which seed from it.
+      _house.Totals = new TotalStore(AppFiles.PathOf(TotalStore.FileName, typeof(PVConfig).Assembly)) { Settled = _startSettled };
+      PVCC_Logger.LogInformation("Totals: {Count} in {File}{Missing}", _house.Totals.FileExisted ? "saved" : "none saved",
+        TotalStore.FileName, _house.Totals.FileExisted ? "" : " (HA's states seed them)");
       _house.Prices.RestoreHeld(AppFiles.PathOf(HeldPriceFile.FileName, typeof(PVConfig).Assembly), DateTime.Now);
       if (PVCC_Config.DpShadow is { Enabled: true } dpConfig)
         _dpShadow = new Optimizer.DpShadow(dpConfig, AppFiles.PathOf(dpConfig.DBLocation, typeof(PVConfig).Assembly));
@@ -160,6 +181,8 @@ namespace NetDeamon.apps.PVControl
       _house.Costs.SumImportCostEnergyOnlyEntity = _sumImportCostEnergyOnlyEntity;
       _house.Costs.SumImportCostNetworkOnlyEntity = _sumImportCostNetworkOnlyEntity;
       _house.Costs.SumImportExportNetCostEntity = _sumImportExportNetCostEntity;
+      _house.Costs.UseStore(_house.Totals);
+      await PublishKnownTotalsAsync();
       _house.Costs.BatteryAvgCostEntity = _batteryAvgCostPerKwhEntity;
 
       if (_forceChargeMaxPriceEntity.TryGetStateValue(out float maxPrice))
@@ -1062,6 +1085,15 @@ namespace NetDeamon.apps.PVControl
 
     /// <summary>When the states are re-read a second time after the start.</summary>
     internal static readonly TimeSpan SettleAgainAfter = TimeSpan.FromMinutes(2);
+
+    /// <summary>How long the start waits for price data before it goes on with the held prices.</summary>
+    internal static readonly TimeSpan PriceWaitAtStart = TimeSpan.FromMinutes(2);
+
+    // Set by the settle 2 minutes after the start (the store may only be created later, after the price wait).
+    private volatile bool _startSettled;
+
+    /// <summary>A configured import price sensor has price data.</summary>
+    private static bool HasPriceData() => PVCC_Config.CurrentImportPriceEntity is not null;
 
     /// <summary>
     /// Re-reads all states from HA (GET /api/states) and corrects the ones NetDaemon's cache holds older
@@ -2009,29 +2041,61 @@ namespace NetDeamon.apps.PVControl
         _nextQuarterHour = now.GetNextQuarterHour();
       }
     }
-    /// <summary>Checks that the configured entities exist; errors are logged.</summary>
-    /// <returns>False if a required entity is missing.</returns>
+    /// <summary>Tracks a total in the store: its start value from the file, else HA's state (else it waits, <see cref="TotalStore.SeedFromHa"/>).</summary>
+    /// <param name="total">The total.</param>
+    /// <param name="entity">Its sensor.</param>
+    /// <param name="name">For the log.</param>
+    private void SeedTotal(RunningTotal total, Entity entity, string name)
+    {
+      if (_house.Totals is not { } totals) return;
+      totals.Track(total);
+      if (!totals.SeedFromHa(total, entity.State))
+        PVCC_Logger.LogWarning("{Entity} ({Name}): no saved total and HA's state '{State}' isn't one yet — counting on top until it is",
+          entity.EntityId, name, entity.State);
+    }
+
+    /// <summary>Publishes every known total once after the start (HA then shows the saved value, not the broker's older one).</summary>
+    private async Task PublishKnownTotalsAsync()
+    {
+      if (_house.Totals is not { } totals) return;
+      foreach (var t in totals.Totals)
+        if (t.Value is { } v)
+          await PVCC_EntityManager.SetStateAsync(t.EntityId, TotalStore.Format(v));
+      if (_house.Costs.ImportCostBrutto is { } imp && _house.Costs.ExportEarnings is { } exp
+          && CostTracker.NetCost(imp, exp) is { } net && _sumImportExportNetCostEntity is not null)
+        await PVCC_EntityManager.SetStateAsync(_sumImportExportNetCostEntity.EntityId, TotalStore.Format(net));
+      if (totals.Save() is { } error)
+        PVCC_Logger.LogWarning("Totals not saved: {Error}", error);
+    }
+
+    /// <summary>Checks the configuration (not the entities' states: at a start with HA itself still starting they may have
+    /// none yet — live 2026-12-07 18:34 after a power cut: both price sensors without data, the constructor threw and
+    /// PVControl stayed down); errors are logged.</summary>
+    /// <returns>False if a required entity isn't configured.</returns>
     private bool CheckConfiguration()
     {
-      bool checkResult = true;
-
-      if (PVCC_Config.CurrentImportPriceEntity?.State is null)
+      bool ok = true;
+      foreach (var error in ConfigurationErrors(PVCC_Config))
       {
-        checkResult = false;
-        PVCC_Logger.LogError("{entity} is not available in configuration ({entityid})", "CurrentPriceEntity", PVCC_Config.CurrentImportPriceEntity?.EntityId);
+        PVCC_Logger.LogError("Configuration: {Error}", error);
+        ok = false;
       }
-      if (PVCC_Config.CurrentPVPowerEntity?.State is null)
-      {
-        checkResult = false;
-        PVCC_Logger.LogError("{entity} is not available in configuration ({entityid})", "CurrentPVPowerEntity", PVCC_Config.CurrentPVPowerEntity?.EntityId);
-      }
-      if (PVCC_Config.TodayPVEnergyEntity?.State is null)
-      {
-        checkResult = false;
-        PVCC_Logger.LogError("{entity} is not available in configuration ({entityid})", "TodayPVEnergyEntity", PVCC_Config.TodayPVEnergyEntity?.EntityId);
-      }
-      return checkResult;
+      return ok;
     }
+
+    /// <summary>The required entities missing from the configuration.</summary>
+    /// <param name="config">The configuration.</param>
+    /// <returns>One message per missing entity; none = fine.</returns>
+    public static IEnumerable<string> ConfigurationErrors(PVConfig config)
+    {
+      if (config.CurrentImportPriceEntities is not { Count: > 0 })
+        yield return "CurrentImportPriceEntities lists no price sensor";
+      if (config.CurrentPVPowerEntity is null)
+        yield return "CurrentPVPowerEntity is not configured";
+      if (config.TodayPVEnergyEntity is null)
+        yield return "TodayPVEnergyEntity is not configured";
+    }
+
     /// <summary>Registers PVControl's HA entities (sensors, selects, numbers, switches) via MQTT and reads their current values.</summary>
     /// <param name="reset">Re-register all entities (drops their configuration in HA).</param>
     private async Task RegisterControlSensors(bool reset = false)
@@ -2221,7 +2285,6 @@ namespace NetDeamon.apps.PVControl
           unit_of_measurement = "€",
           state_class = "total",
         },
-        defaultValue: "0",
         reRegister: reset);
 
       _sumImportCostBruttoEntity = await RegisterSensor("sensor.pv_control_sum_import_cost_brutto", "Sum of import costs (brutto)", "MONETARY", "mdi:currency-eur",
@@ -2230,7 +2293,6 @@ namespace NetDeamon.apps.PVControl
           unit_of_measurement = "€",
           state_class = "total",
         },
-        defaultValue: "0",
         reRegister: reset);
 
       _sumImportCostEnergyOnlyEntity = await RegisterSensor("sensor.pv_control_sum_import_cost_energy_only", "Sum of import costs (energy only)", "MONETARY", "mdi:currency-eur",
@@ -2239,7 +2301,6 @@ namespace NetDeamon.apps.PVControl
           unit_of_measurement = "€",
           state_class = "total",
         },
-        defaultValue: "0",
         reRegister: reset);
 
       _sumImportCostNetworkOnlyEntity = await RegisterSensor("sensor.pv_control_sum_import_cost_network_only", "Sum of import costs (network only)", "MONETARY", "mdi:currency-eur",
@@ -2248,7 +2309,6 @@ namespace NetDeamon.apps.PVControl
           unit_of_measurement = "€",
           state_class = "total",
         },
-        defaultValue: "0",
         reRegister: reset);
 
       _sumImportExportNetCostEntity = await RegisterSensor("sensor.pv_control_sum_import_export_net_cost", "Sum of net import/export costs", "MONETARY", "mdi:currency-eur",
@@ -2257,7 +2317,6 @@ namespace NetDeamon.apps.PVControl
           unit_of_measurement = "€",
           state_class = "total",
         },
-        defaultValue: "0",
         reRegister: reset);
 
       _batteryAvgCostPerKwhEntity = await RegisterSensor("sensor.pv_control_battery_avg_cost_per_kwh", "Battery average stored energy cost", "MONETARY", "mdi:battery-unknown",
@@ -2424,13 +2483,8 @@ namespace NetDeamon.apps.PVControl
           $"{meter.Config.Name} - Total Cost",
           "monetary", "mdi:cash",
           addConfig: new { unit_of_measurement = "€" },
-          defaultValue: "0",
           reRegister: reset);
-        // Seeded from HA like the loads' totals; numericalGetBaseValue:false — stored raw in €.
-        if (meter.TotalCostEurEntity.TryGetStateValue(out float savedEur, numericalGetBaseValue: false) && savedEur is >= 0f and <= 1_000_000f)
-          meter.Restore(savedEur);
-        else
-          PVCC_Logger.LogWarning("TotalCost for {Name} reset to 0 (persisted value {Val} out of range)", meter.Config.Name, savedEur);
+        SeedTotal(meter.Total, meter.TotalCostEurEntity, meter.Config.Name);
       }
 
       // Auto-create HA entities for each schedulable load.
@@ -2499,7 +2553,6 @@ namespace NetDeamon.apps.PVControl
             $"{load.Config.Name} - Total Energy",
             "Energy", load.Config.Icon,
             addConfig: new { unit_of_measurement = "kWh", state_class = "total_increasing" },
-            defaultValue: "0",
             reRegister: reset);
 
           load.TotalCostEurEntity = await RegisterSensor(
@@ -2507,21 +2560,10 @@ namespace NetDeamon.apps.PVControl
             $"{load.Config.Name} - Total Cost",
             "monetary", load.Config.Icon,
             addConfig: new { unit_of_measurement = "€" },
-            defaultValue: "0",
             reRegister: reset);
 
-          // Seed in-memory running totals from persisted HA state.
-          // Reject values outside plausible range (corrupted by past sensor glitch).
-          // numericalGetBaseValue:false — values stored raw in kWh/€, no unit-multiplier conversion.
-          if (load.TotalEnergyKwhEntity.TryGetStateValue(out float savedKwh, numericalGetBaseValue: false) && savedKwh is >= 0f and <= 100_000f)
-            load.TotalEnergyKwh = savedKwh;
-          else
-            PVCC_Logger.LogWarning("TotalEnergy for {Name} reset to 0 (persisted value {Val} out of range)", load.Config.Name, savedKwh);
-
-          if (load.TotalCostEurEntity.TryGetStateValue(out float savedEur, numericalGetBaseValue: false) && savedEur is >= 0f and <= 1_000_000f)
-            load.TotalCostEur = savedEur;
-          else
-            PVCC_Logger.LogWarning("TotalCost for {Name} reset to 0 (persisted value {Val} out of range)", load.Config.Name, savedEur);
+          SeedTotal(load.EnergyTotal, load.TotalEnergyKwhEntity, load.Config.Name);
+          SeedTotal(load.CostTotal, load.TotalCostEurEntity, load.Config.Name);
         }
 
         // Learned characteristics: created with the YAML values, then the persisted (learned or

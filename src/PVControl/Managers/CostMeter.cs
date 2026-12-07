@@ -41,22 +41,19 @@ namespace NetDeamon.apps.PVControl.Managers
     /// <summary>The HA sensor holding the total (sensor.pv_control_&lt;Slug&gt;_total_cost).</summary>
     public Entity? TotalCostEurEntity { get; set; }
 
-    /// <summary>The running total in €, kept in memory (seeded from HA on start, never read back).</summary>
-    public float TotalCostEur { get; set; }
+    /// <summary>The running total in € (<see cref="RunningTotal"/>: the start value from the saved totals or HA, what
+    /// was booked before it on top; never read back from HA).</summary>
+    public RunningTotal Total { get; } = new($"sensor.pv_control_{config.Slug}_total_cost", 0, 1_000_000);
 
-    private bool _restored;
+    /// <summary>The total in € (what was booked so far while its start value isn't known).</summary>
+    public float TotalCostEur => (float)Total.Current;
 
     /// <summary>
-    /// Seeds the total from HA after a start, once: what was booked before (the counter subscribes in the constructor, a
+    /// Seeds the total after a start, once: what was booked before (the counter subscribes in the constructor, a
     /// step during the start books before the restore) stays on top of it instead of being overwritten.
     /// </summary>
-    /// <param name="savedEur">The total HA held.</param>
-    public void Restore(float savedEur)
-    {
-      if (_restored) return;
-      TotalCostEur += savedEur;
-      _restored = true;
-    }
+    /// <param name="savedEur">The saved total.</param>
+    public void Restore(float savedEur) => Total.Seed(savedEur);
 
     private float _lastKwh = float.NaN;   // none yet: the first reading after a start books nothing
 
@@ -73,7 +70,7 @@ namespace NetDeamon.apps.PVControl.Managers
       float diff = CostTracker.CounterDeltaKwh(ref _lastKwh, counterWh);
       // A counter that blips to 0 and back reads as a reset, then the whole total as one step.
       if (diff > MaxStepKwh(Config.MaxPowerW)) return (0, diff);
-      TotalCostEur += diff * pricePerKwh;
+      Total.Add(diff * pricePerKwh);
       return (diff, 0);
     }
   }

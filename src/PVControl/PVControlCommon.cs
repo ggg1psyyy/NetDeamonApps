@@ -198,7 +198,7 @@ namespace NetDeamon.apps.PVControl
     /// <summary>The entity in <see cref="CurrentImportPriceEntities"/> whose price data reaches
     /// furthest — all sources are equal, the first to publish tomorrow wins (see
     /// <see cref="PriceManager.FurthestSource"/>).</summary>
-    public Entity CurrentImportPriceEntity => FurthestPriceEntity(CurrentImportPriceEntities)!;
+    public Entity? CurrentImportPriceEntity => FurthestPriceEntity(CurrentImportPriceEntities);
     /// <summary>Same as <see cref="CurrentImportPriceEntity"/> for <see cref="CurrentExportPriceEntities"/>.
     /// Only used for the export tariff <see cref="ExportTariff.Market"/>.</summary>
     public Entity? CurrentExportPriceEntity => FurthestPriceEntity(CurrentExportPriceEntities);

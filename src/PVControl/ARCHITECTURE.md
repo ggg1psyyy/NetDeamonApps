@@ -1864,3 +1864,22 @@ PVControl waited for it. The first cycle now starts the fit in the background li
 then stop it after the replan. A failed first fit ends the wait as well — the default model is used and the fit
 retried hourly, as before.
 
+### The totals' own copy and a start while HA starts (2026-12-07)
+
+A power cut, HA and NetDaemon restarting twice. 12:07:07: every import sum went on from ~0 € (the Energy dashboard and
+the MeasureIt sensors showed about −1100 €). HA had restored them at 12:07:06; PVControl's cache still read
+"unavailable", and the sum was always HA's state plus the step — an unreadable state counted as 0 (the export sum
+survived only because nothing was exported before its state was back). 18:33: the broker's retained states — the totals'
+only copy — were 17 minutes old (Mosquitto saves retained messages every 30 min by default; the heat pump's total came
+back 0.07 € lower). 18:34: NetDaemon connected while both EPEX sensors had no data yet; the configuration check took
+"no data" for "not configured", the constructor threw and NetDaemon doesn't retry — no battery, EV or warm-water control
+until a manual restart.
+
+Now the totals are PVControl's (`RunningTotal`, `TotalStore`): kept in memory, written to `totals.json` on every change,
+the sensors only show them; the start value from the file, else HA's state if it is a number, else what is booked waits
+on top (a total new to the file, or still without a number after the 2-minute settle, begins at 0). Rebuilding them from
+`energy_costs.db` instead was no option: its rows since 2025-05 mix units (2025's prices apparently in ct: 712 kWh →
+15 872 "€" in 2025-12) and hold counter jumps of 7.8 million Wh (2026-09/10). The configuration check only checks the
+configuration; the start waits up to 2 minutes for price data (`PriceWaitAtStart`), then goes on with the held prices.
+The energy imported while PVControl is down isn't booked (the first counter reading after a start is the base).
+

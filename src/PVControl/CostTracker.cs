@@ -7,7 +7,7 @@ using Math = System.Math;
 
 namespace NetDeamon.apps.PVControl;
 
-/// <summary>Tracks energy costs in HA sensors: import/export sums, the battery's average stored cost.</summary>
+/// <summary>Tracks energy costs: the import/export sums (kept in a <see cref="TotalStore"/>, shown in HA sensors), the battery's average stored cost.</summary>
 public class CostTracker
 {
   // Plausible range for battery average cost. Values outside this are floating-point
@@ -21,13 +21,38 @@ public class CostTracker
   private float _lastImportEnergySum = float.NaN;
   private float _lastExportEnergySum = float.NaN;
 
-  // ── Cost sum entities (HA is the source of truth — no local copy) ─────────────────────
-  /// <summary>Set by PVControl after entity registration; CostTracker writes directly to these.</summary>
+  // ── Cost sums: kept here (RunningTotal, saved by the TotalStore), the sensors only show them ──
+  /// <summary>Set by PVControl after entity registration.</summary>
   public Entity? SumExportEarningsEntity { get; set; }
   public Entity? SumImportCostBruttoEntity { get; set; }
   public Entity? SumImportCostEnergyOnlyEntity { get; set; }
   public Entity? SumImportCostNetworkOnlyEntity { get; set; }
   public Entity? SumImportExportNetCostEntity { get; set; }
+
+  private TotalStore? _store;
+  private RunningTotal? _export, _importBrutto, _importEnergyOnly, _importNetworkOnly;
+
+  /// <summary>The sums as kept (null until <see cref="UseStore"/>).</summary>
+  public RunningTotal? ExportEarnings => _export;
+  public RunningTotal? ImportCostBrutto => _importBrutto;
+
+  /// <summary>Tracks the sums in the store (after the entities are set): the file's values, else HA's, else they wait.</summary>
+  /// <param name="store">The store.</param>
+  public void UseStore(TotalStore store)
+  {
+    _store = store;
+    RunningTotal? Track(Entity? e)
+    {
+      if (e is null) return null;
+      var t = store.Track(new RunningTotal(e.EntityId));
+      store.SeedFromHa(t, e.State);
+      return t;
+    }
+    _export = Track(SumExportEarningsEntity);
+    _importBrutto = Track(SumImportCostBruttoEntity);
+    _importEnergyOnly = Track(SumImportCostEnergyOnlyEntity);
+    _importNetworkOnly = Track(SumImportCostNetworkOnlyEntity);
+  }
 
   private Entity? _batteryAvgCostEntity;
   public Entity? BatteryAvgCostEntity
@@ -61,24 +86,34 @@ public class CostTracker
       CounterDeltaKwh(ref _lastBatteryInputEnergyKwh, batteryInputWh);
   }
 
-  /// <summary>Adds an amount to a sum sensor.</summary>
-  /// <param name="entity">Sum sensor (€); null = nothing to do.</param>
+  /// <summary>Adds an amount to a sum (it waits on top while the sum's start value isn't known).</summary>
+  /// <param name="total">The sum; null = nothing to do.</param>
+  /// <param name="entity">Its sensor (HA's state seeds a sum the file didn't have).</param>
   /// <param name="deltaEur">Amount to add in €.</param>
-  private async Task AddToSumEntityAsync(Entity? entity, float deltaEur)
+  private void Add(RunningTotal? total, Entity? entity, double deltaEur)
   {
-    if (entity is null) return;
-    // numericalGetBaseValue:false — value is stored raw in €, no unit-multiplier conversion.
-    float current = entity.TryGetStateValue(out float v, numericalGetBaseValue: false) ? v : 0f;
-    await PVCC_EntityManager.SetStateAsync(entity.EntityId, (current + deltaEur).ToString(CultureInfo.InvariantCulture));
+    if (total is null) return;
+    total.Add(deltaEur);
+    _store?.SeedFromHa(total, entity?.State);
   }
 
-  /// <summary>Sets the net cost sensor to import cost − export earnings.</summary>
-  private async Task UpdateNetCostEntityAsync()
+  /// <summary>The net cost: import − export, when both are known.</summary>
+  /// <param name="importBrutto">The import sum.</param>
+  /// <param name="export">The export sum.</param>
+  public static double? NetCost(RunningTotal? importBrutto, RunningTotal? export) =>
+    importBrutto?.Value is { } i && export?.Value is { } e ? i - e : null;
+
+  /// <summary>Publishes the known sums and the net cost, and saves them.</summary>
+  private async Task PublishAsync()
   {
-    if (SumImportExportNetCostEntity is null || SumImportCostBruttoEntity is null || SumExportEarningsEntity is null) return;
-    float imp = SumImportCostBruttoEntity.TryGetStateValue(out float i, numericalGetBaseValue: false) ? i : 0f;
-    float exp = SumExportEarningsEntity.TryGetStateValue(out float e, numericalGetBaseValue: false) ? e : 0f;
-    await PVCC_EntityManager.SetStateAsync(SumImportExportNetCostEntity.EntityId, (imp - exp).ToString(CultureInfo.InvariantCulture));
+    foreach (var (total, entity) in new[] { (_export, SumExportEarningsEntity), (_importBrutto, SumImportCostBruttoEntity),
+               (_importEnergyOnly, SumImportCostEnergyOnlyEntity), (_importNetworkOnly, SumImportCostNetworkOnlyEntity) })
+      if (total?.Value is { } v && entity is not null)
+        await PVCC_EntityManager.SetStateAsync(entity.EntityId, TotalStore.Format(v));
+    if (NetCost(_importBrutto, _export) is { } net && SumImportExportNetCostEntity is not null)
+      await PVCC_EntityManager.SetStateAsync(SumImportExportNetCostEntity.EntityId, TotalStore.Format(net));
+    if (_store?.Save() is { } error)
+      PVCC_Logger.LogWarning("Totals not saved: {Error}", error);
   }
 
   /// <summary>Blends the energy charged since the last reading into the battery's average cost.</summary>
@@ -123,8 +158,8 @@ public class CostTracker
     float diff = CounterDeltaKwh(ref _lastExportEnergySum, export);
     if (diff > 0)
     {
-      await AddToSumEntityAsync(SumExportEarningsEntity, diff * exportPrices.GetPriceOrMean(DateTime.Now));
-      await UpdateNetCostEntityAsync();
+      Add(_export, SumExportEarningsEntity, diff * exportPrices.GetPriceOrMean(DateTime.Now));
+      await PublishAsync();
     }
   }
 
@@ -138,10 +173,10 @@ public class CostTracker
     float diff = CounterDeltaKwh(ref _lastImportEnergySum, import);
     if (diff > 0)
     {
-      await AddToSumEntityAsync(SumImportCostBruttoEntity, diff * importPrices.GetPriceOrMean(DateTime.Now));
-      await AddToSumEntityAsync(SumImportCostEnergyOnlyEntity, diff * energyOnlyPrice);
-      await AddToSumEntityAsync(SumImportCostNetworkOnlyEntity, diff * networkOnlyPrice);
-      await UpdateNetCostEntityAsync();
+      Add(_importBrutto, SumImportCostBruttoEntity, diff * importPrices.GetPriceOrMean(DateTime.Now));
+      Add(_importEnergyOnly, SumImportCostEnergyOnlyEntity, diff * energyOnlyPrice);
+      Add(_importNetworkOnly, SumImportCostNetworkOnlyEntity, diff * networkOnlyPrice);
+      await PublishAsync();
     }
   }
 
