@@ -173,7 +173,7 @@ NetDeamon.apps.PVControl.PVConfig:
       # Defaults of the learned numbers (number.pv_control_<load>_energy_per_level / _charge_power: once created the
       # entity wins). kWh per % — 60 kWh battery / 100 % = 0.6; the charge power also bounds the metered energy check.
       EnergyPerLevelUnitKwhDefault: 0.6
-      AvgPowerWDefault: 1800
+      AvgPowerWDefault: 6900          # wall box: 10 A × 3 phases × 230 V
       MinActivePowerW: 500
       LevelUnit: "%"
       TargetLevelMin: 20
