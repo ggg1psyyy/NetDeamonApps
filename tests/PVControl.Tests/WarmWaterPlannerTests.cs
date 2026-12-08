@@ -380,12 +380,22 @@ public class WarmWaterPlannerTests : TestBase
     // 18:00; with it the warm afternoon is cheaper than the extra standby loss.
     var request = Request(38, _ => 0.30f, EveningWindow);
     var temps = request.Slots.Select(s => (double?)(s.Hour < 15 ? 15 : 0)).ToList();
-    var withEff = request with { PricePerKwh = WarmWaterPlanner.WithOutsideEfficiency([.. request.PricePerKwh], temps, 0.03) };
+    var withEff = request with { PricePerKwh = WarmWaterPlanner.WithOutsideEfficiency([.. request.PricePerKwh], temps, new WarmWaterConfig().EfficiencyChangePerK) };
 
     var start = WarmWaterPlanner.Plan(request).Runs[0].Start;
     var startEff = WarmWaterPlanner.Plan(withEff).Runs[0].Start;
     Assert.True(startEff < start, $"with efficiency {startEff:HH:mm}, without {start:HH:mm}");
     Assert.True(startEff.Hour < 15, $"{startEff:HH:mm}");
     AssertWindowMet(WarmWaterPlanner.Plan(withEff), EveningWindow[0]);
+  }
+
+  [Fact]
+  public void OutsideEfficiency_TheDefault_MatchesTheMeasuredWarmWaterCop()
+  {
+    // 61 warm-water runs (DataLogger, 2026-10-24…12-07): COP 2.6 at −5 °C, 3.5 at +10 °C — a kWh of heat at −5 °C costs
+    // 3.5 / 2.6 = 1.35× the electricity of one at +10 °C. The weighting must give that within 5 % (0.03 gave 1.58).
+    double k = new WarmWaterConfig().EfficiencyChangePerK;
+    var p = WarmWaterPlanner.WithOutsideEfficiency([1f, 1f], [-5, 10], k);
+    Assert.InRange(p[0] / p[1], 1.35 * 0.95, 1.35 * 1.05);
   }
 }

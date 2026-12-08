@@ -727,8 +727,14 @@ the heat pump stops heating at the setpoint, but the switch stays on until switc
 - Unpublished hours (tomorrow before ~13:00) are priced from the simulation's estimated prices
   (see Price pipeline); the plan sensor's `prices_known_until` shows where published prices end.
 - `WithOutsideEfficiency` — × (1 + `EfficiencyChangePerK` · (mean − outside temperature)), from
-  PVControl's weather forecast (default 3 %/K, measured COP 3.9 → 6.3 over 15 K): a warm
+  PVControl's weather forecast (2.2 %/K, measured for warm water — below): a warm
   afternoon beats a cold evening; relative to the horizon's mean, so the cost level stays.
+  The first value, 3 %/K, came from space heating (COP 3.9 → 6.3 over 15 K). Fitted 2026-12-08 on the 61 warm-water
+  runs DataLogger logged per mode since 2026-10-24 (heat and electricity per hour, runs = consecutive hours,
+  −4.5…+12 °C outside): electricity per kWh of heat −2.25 %/K (90 % bootstrap 1.9–2.6 %), fitted together with the
+  run's end tank temperature (+1.7 % electricity per K hotter, not in the model yet — it matters for boosts);
+  COP 2.6 at −5 °C, 2.9 at 0 °C, 3.5 at +10 °C (from the fit on outside temperature alone, 2.0 %/K); it explains about half the run-to-run spread (the rest ~8 %: runs
+  across hour boundaries, start temperatures). 3 %/K lay outside the range and overrated warm afternoons.
 - `Plan` — dynamic program over the 15-min slots × tank temperature (0.1 K buckets) × "heated
   the whole last slot". Per slot: off, or heat for 1/10 … 10/10 of it (so a run can stop between
   slot boundaries). Cost = heating energy × slot price + `RunStartCostEur` per run start + 10 €/K
