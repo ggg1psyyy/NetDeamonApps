@@ -257,7 +257,9 @@ namespace NetDeamon.apps.PVControl
       if (!load.IsDrawingPower)
         load.EnergyLearner.Reset();
 
-      if (load.PowerLearner.Observe(DateTime.Now, measuredW, load.Config.MinActivePowerW, load.LearnedPower) is not { } learned)
+      double? level = load.Config.PowerLearnBelowLevel is null ? null
+        : load.Config.CurrentLevelEntity.TryGetStateValue(out float l) ? l : null;
+      if (load.PowerLearner.Observe(DateTime.Now, measuredW, load.Config.MinActivePowerW, load.LearnedPower, level, load.Config.PowerLearnBelowLevel) is not { } learned)
         return;
       int before = load.LearnedPowerW;
       load.LearnedPower = learned;

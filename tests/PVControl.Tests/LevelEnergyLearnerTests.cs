@@ -126,6 +126,40 @@ public class LevelEnergyLearnerTests
   }
 
   [Fact]
+  public void Power_TheTaperNearFull_DoesntCount()
+  {
+    // Live 2026-12-08: wall box 6.9 kW, the car slowing down from ~95 % pulled the learned value to 3.5 kW.
+    var l = new ChargePowerLearner();
+    double stored = 6900;
+    var t = T0;
+    foreach (var (w, soc) in Enumerable.Repeat((6900.0, 80.0), 60).Concat(Enumerable.Repeat((2300.0, 95.0), 300)))
+    {
+      if (l.Observe(t, w, 500, stored, soc, 90) is { } v) stored = v;
+      t = t.AddSeconds(4);
+    }
+    Assert.Equal(6900, stored, 0);
+    Assert.Null(l.Observe(t, 2300, 500, stored, null, 90));             // unknown level: not counted
+    l.Observe(t.AddSeconds(4), 2300, 500, stored);                      // no limit configured: as before (this one restarts the step)
+    Assert.NotNull(l.Observe(t.AddSeconds(8), 2300, 500, stored));
+  }
+
+  [Fact]
+  public void Power_BackBelowTheLevel_NoJumpFromTheTimeAbove()
+  {
+    var l = new ChargePowerLearner();
+    double stored = 6900;
+    var t = T0;
+    foreach (var soc in Enumerable.Repeat(80.0, 60).Concat(Enumerable.Repeat(91.0, 150)))   // 4 min counted, 10 min above
+    {
+      if (l.Observe(t, 6900, 500, stored, soc, 90) is { } v) stored = v;
+      t = t.AddSeconds(4);
+    }
+    Assert.Null(l.Observe(t, 3000, 500, stored, 89, 90));               // the first reading back only restarts the step
+    var v2 = l.Observe(t.AddSeconds(4), 3000, 500, stored, 89, 90)!.Value;
+    Assert.True(stored - v2 < 30, $"one 4-s step moved {stored - v2:F0} W");   // not 10 min of weight at once
+  }
+
+  [Fact]
   public void Blend_IsTheWeightedMeanWithThePrior()
   {
     // Energy per level: (stored × prior + measured) / (prior + levels)

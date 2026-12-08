@@ -175,6 +175,7 @@ NetDeamon.apps.PVControl.PVConfig:
       EnergyPerLevelUnitKwhDefault: 0.6
       AvgPowerWDefault: 6900          # wall box: 10 A × 3 phases × 230 V
       MinActivePowerW: 500
+      PowerLearnBelowLevel: 90        # the charge power is learned only below 90 % (the car slows down near full)
       LevelUnit: "%"
       TargetLevelMin: 20
       TargetLevelMax: 100

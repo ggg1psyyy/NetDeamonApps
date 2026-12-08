@@ -350,7 +350,7 @@ Planned loads keep the house battery at the preferred minimum in every mode (the
 
 **Replanning:** the house simulation and inverter mode update every 15 s, but a load's schedule search (the expensive part) only runs every `ReplanIntervalMinutes` or on a trigger — any setting change, availability change, prices that really changed (not every state change of the price entities), a new quarter-hour, house battery SoC or the load's level changing, the load starting/stopping, the house load staying > 500 W and > 30 % off its forecast for 5 min, or a latch ending.
 
-**Learning:** while the load draws power, `energy_per_level` is learned from the energy meter between whole level steps (at least 3 levels within one session, weighted against the stored value as if it had been measured over 20 levels), and `charge_power` follows the measured power (10-min average, only after 2 min of continuous draw). Both survive restarts and can be set by hand, e.g. after installing a new wallbox.
+**Learning:** while the load draws power, `energy_per_level` is learned from the energy meter between whole level steps (at least 3 levels within one session, weighted against the stored value as if it had been measured over 20 levels), and `charge_power` follows the measured power (10-min average, only after 2 min of continuous draw, and only below `PowerLearnBelowLevel` — the taper near full isn't the charge power). Both survive restarts and can be set by hand, e.g. after installing a new wallbox.
 
 **YAML configuration** (`PVControl.yaml` → `SchedulableLoads`):
 
@@ -361,6 +361,7 @@ Planned loads keep the house battery at the preferred minimum in every mode (the
 | `CurrentLevelEntity` | Sensor with the current level (EV SoC %, water temperature, …) |
 | `ActualPowerEntity`, `ActualEnergyEntity` | Measured power (W) and energy counter (kWh) of the load — used for learning and cost tracking |
 | `MinActivePowerW` | Power above which the load counts as running |
+| `PowerLearnBelowLevel` | The charge power is learned only while the level is below this (a car slows down near full; unreadable level: not learned); omitted = always |
 | `AvailabilityEntity` | Optional: only plan while this is on (e.g. car at home) |
 | `HistoryDbColumn` | DataLogger column with this load's history, subtracted from the house load forecast |
 | `EnergyPerLevelUnitKwhDefault`, `AvgPowerWDefault` | Starting values for the learned energy per level and charge power (the numbers win once created); `AvgPowerWDefault` also bounds the metered energy check |

@@ -1889,3 +1889,13 @@ on top (a total new to the file, or still without a number after the 2-minute se
 configuration; the start waits up to 2 minutes for price data (`PriceWaitAtStart`), then goes on with the held prices.
 The energy imported while PVControl is down isn't booked (the first counter reading after a start is the base).
 
+### The charge power isn't learned near full (2026-12-08)
+
+The EV moved from a portable charger (~1.9 kW, hardly any taper) to a wall box at 10 A × 3 phases (6.9 kW, the CT
+reads all three). Its first charge, 98 → 100 % (09:37–10:16), was all near full: the power swung between 1.8 and 6.9 kW, and the
+learner (10-min time constant on every reading above `MinActivePowerW`) went from 1.9 to 4.4 kW (09:58) and back to
+3.5 kW at the end. At 6.9 kW every charge ends that
+way, so the learned power would sink after each one and the plan think a charge takes longer than it does.
+`PowerLearnBelowLevel: 90` learns only while the car is below 90 % (an unreadable level doesn't count — the conservative
+side; the value can be set by hand); the time above isn't blended in at once when the level drops again.
+

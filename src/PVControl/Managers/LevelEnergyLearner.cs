@@ -81,8 +81,10 @@ namespace NetDeamon.apps.PVControl.Managers
     /// <param name="measuredW">Power, W.</param>
     /// <param name="minActiveW">Readings at or below count as not running.</param>
     /// <param name="stored">Current typical power, W.</param>
+    /// <param name="level">The load's current level (car SoC); null = unknown.</param>
+    /// <param name="learnBelowLevel">Learn only below this level (the taper near full); null = always.</param>
     /// <returns>Updated typical power, or null when this reading doesn't count.</returns>
-    public double? Observe(DateTime now, double measuredW, int minActiveW, double stored)
+    public double? Observe(DateTime now, double measuredW, int minActiveW, double stored, double? level = null, double? learnBelowLevel = null)
     {
       if (measuredW <= minActiveW)
       {
@@ -92,6 +94,11 @@ namespace NetDeamon.apps.PVControl.Managers
       }
       _drawingSince ??= now;
       if (now - _drawingSince.Value < WarmUp) return null;
+      if (learnBelowLevel is { } max && !(level < max))
+      {
+        _last = null;   // the time near full isn't blended in at the next counted reading
+        return null;
+      }
 
       var last = _last;
       _last = now;

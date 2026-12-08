@@ -93,6 +93,13 @@ namespace NetDeamon.apps.PVControl.Managers
     public int MinActivePowerW { get; set; } = 100;
 
     /// <summary>
+    /// The charge power is learned only while the current level is below this (null = always): a car slows down near
+    /// full, and those minutes aren't its charge power (live 2026-12-08, wall box at 6.9 kW: the taper to 100 % pulled
+    /// the learned value from ~4.3 to 3.5 kW). An unreadable level doesn't count either.
+    /// </summary>
+    public float? PowerLearnBelowLevel { get; set; }
+
+    /// <summary>
     /// Minimum viable window length in minutes required before a session is started.
     /// If the simulation finds a window shorter than this, ChargeNow is kept false.
     /// Prevents brief start/stop oscillation when the available window is marginal
