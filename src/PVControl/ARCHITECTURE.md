@@ -1899,3 +1899,17 @@ way, so the learned power would sink after each one and the plan think a charge 
 `PowerLearnBelowLevel: 90` learns only while the car is below 90 % (an unreadable level doesn't count — the conservative
 side; the value can be set by hand); the time above isn't blended in at once when the level drops again.
 
+### solax-modbus 2026.12.01: the loops' push power is a bias now (2026-12-09)
+
+The release turns "Enabled No Discharge" (our `grid_only`) into a feedback loop on the measured grid power and adds
+`number.solax_remotecontrol_push_mode_power_8_9` to its result as a charge bias; before, that loop ignored it. The number
+stood at −8000 W, a leftover from earlier tests: after the update every `grid_only` would have asked for 8 kW more
+charge — a grid charge at the inverter's VPP limit in the one mode that never charges from the grid. It was set to 0 by
+hand and `ApplyMode.yaml` writes 0 before every loop start, so no leftover acts as a bias again (Feedin Priority and
+Negative Injection Price compute their own value, the 0 changes nothing there).
+
+The same release renames two of the direct mode-8 entities (`remotecontrol_duration_8_direct` → `_timeout_8_direct`,
+0xA6; 0xA7 becomes the select `remotecontrol_next_motion_8_direct`, "VPP Off" = 0xA0 = our 160) and fills the loops'
+mode-8 block differently (0xA6 from `remotecontrol_timeout`, 0xA7 from the next-motion select, `remotecontrol_duration`
+dropped). Those changes only work after the update, so they go in with it.
+

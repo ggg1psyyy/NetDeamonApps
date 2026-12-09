@@ -9,6 +9,7 @@ description: |-
     - grid_only (export allowed) → "Enabled No Discharge": the battery never discharges (a deficit comes from the grid); a PV surplus charges it (charge share 100 %, 0 % with charging off), the rest is exported. As VPP with a fixed push of 0 W the inverter curtailed PV to the house load instead (live 2026-11-20: PV = load to the watt, the battery idle at the floor). grid_only with export not allowed stays VPP push 0 (curtailing is wanted then).
     - feedin_priority, or normal with charging off → "Enabled Feedin Priority": battery 0 W while PV covers the house, else the deficit (down to the loop's minimum SoC); the surplus is exported.
     - export not allowed → "Negative Injection Price": PV feeds the house and charges the battery (target SoC 100 %; charge share 100 % of the BMS charge power, 0 % with charging off or feedin_priority: then PV only covers the house and the rest is curtailed), the PV limit is lowered so nothing is exported; a deficit comes from the battery.
+    - The loops' push power (number.solax_remotecontrol_push_mode_power_8_9) is set to 0: since solax-modbus 2026.12.01 "Enabled No Discharge" adds it to its own result as a charge bias (a leftover −8000 W would have charged from the grid in grid_only); the other loops compute their own.
     - Loop minimum SoC = PV Control's hard floor (the larger of this and selfuse_discharge_min_soc applies); import shaving (battery discharge) only above PV Control's import cap.
   - Everything else: base work mode Self Use and VPP mode 8 (_direct, fixed push power) or off. The loop is stopped first (sub-mode Disabled) whenever another mode is applied (a running loop would overwrite mode 8), so the two never write mode 8 together. VPP off is skipped under the feedin_priority loop, which runs mode 8 itself.
 
@@ -138,6 +139,11 @@ sequence:
               entity_id: number.solax_remotecontrol_pv_power_limit
             data:
               value: 30000
+          - action: number.set_value
+            target:
+              entity_id: number.solax_remotecontrol_push_mode_power_8_9
+            data:
+              value: 0
           - action: number.set_value
             target:
               entity_id: number.solax_remotecontrol_target_soc_8_9

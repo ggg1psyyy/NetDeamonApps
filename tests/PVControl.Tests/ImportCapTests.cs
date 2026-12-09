@@ -508,6 +508,24 @@ public class HaFilesTests
   }
 
   [Fact]
+  public void TheLoopPath_SetsTheLoopsPushPowerToZero_BeforeTheTrigger()
+  {
+    // solax-modbus 2026.12.01: "Enabled No Discharge" (grid_only) adds number.solax_remotecontrol_push_mode_power_8_9
+    // to its result as a charge bias; a leftover −8000 W (live 2026-12-09) would have charged the battery from the grid.
+    var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+    while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA")))
+      dir = dir.Parent;
+    Assert.NotNull(dir);
+    var apply = System.IO.File.ReadAllText(System.IO.Path.Combine(dir!.FullName, "src", "PVControl", "HA", "ApplyMode.yaml"));
+    int loopStart = apply.IndexOf("value_template: \"{{ loop != 'Disabled' }}\"", StringComparison.Ordinal);
+    int trigger = apply.IndexOf("entity_id: button.solax_powercontrolmode8_trigger", StringComparison.Ordinal);
+    int bias = apply.IndexOf("entity_id: number.solax_remotecontrol_push_mode_power_8_9\n", StringComparison.Ordinal);
+    Assert.True(loopStart >= 0 && trigger > loopStart, "loop path not found");
+    Assert.InRange(bias, loopStart, trigger);
+    Assert.StartsWith("            data:\n              value: 0\n", apply[(apply.IndexOf('\n', bias) + 1)..]);
+  }
+
+  [Fact]
   public void NoHaFile_ReadsAPriceSensorAsZeroWhenUnknown()
   {
     // A PVControl price sensor is unknown when there is no valid price (PVControlCommon.UnknownState); `| float(0)`
