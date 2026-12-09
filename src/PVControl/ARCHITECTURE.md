@@ -1911,5 +1911,10 @@ Negative Injection Price compute their own value, the 0 changes nothing there).
 The same release renames two of the direct mode-8 entities (`remotecontrol_duration_8_direct` → `_timeout_8_direct`,
 0xA6; 0xA7 becomes the select `remotecontrol_next_motion_8_direct`, "VPP Off" = 0xA0 = our 160) and fills the loops'
 mode-8 block differently (0xA6 from `remotecontrol_timeout`, 0xA7 from the next-motion select, `remotecontrol_duration`
-dropped). Those changes only work after the update, so they go in with it.
+dropped). Both paths now set the run time and next motion "VPP Off" (0xA0) before mode 8 starts: the new entities start
+at 0 s and "Mode 6" / "default choice" (0xA1), which after the run time goes on in self-consume (SolaX's definition —
+not measured here: it would discharge the battery in grid_only). The loops get 30 s, the value their 0xA6 held before
+(their push power is recomputed every poll — a stale one must not run 20 min if HA stops); the direct path keeps the
+command's run time. Seen after the update (2026-12-09 08:48): the loop ran with timeout 0 and "default choice", mode 8
+active and in sync, the battery at 0 W.
 

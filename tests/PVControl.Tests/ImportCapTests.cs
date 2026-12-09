@@ -508,7 +508,7 @@ public class HaFilesTests
   }
 
   [Fact]
-  public void TheLoopPath_SetsTheLoopsPushPowerToZero_BeforeTheTrigger()
+  public void Mode8_PushPowerZero_RunTimeAndVppOff_InBothPaths()
   {
     // solax-modbus 2026.12.01: "Enabled No Discharge" (grid_only) adds number.solax_remotecontrol_push_mode_power_8_9
     // to its result as a charge bias; a leftover −8000 W (live 2026-12-09) would have charged the battery from the grid.
@@ -523,6 +523,21 @@ public class HaFilesTests
     Assert.True(loopStart >= 0 && trigger > loopStart, "loop path not found");
     Assert.InRange(bias, loopStart, trigger);
     Assert.StartsWith("            data:\n              value: 0\n", apply[(apply.IndexOf('\n', bias) + 1)..]);
+
+    // solax-modbus 2026.12.01 fills mode 8's 0xA6/0xA7 from the timeout and the next-motion select (default: Mode 6,
+    // self-consume): both paths set the run time and "VPP Off" before mode 8 starts; the renamed old entities are gone.
+    int timeout = apply.IndexOf("entity_id: number.solax_remotecontrol_timeout\n", StringComparison.Ordinal);
+    int motion = apply.IndexOf("entity_id: select.solax_inverter_remotecontrol_timeout_next_motion_mode_1_9", StringComparison.Ordinal);
+    Assert.InRange(timeout, loopStart, trigger);
+    Assert.InRange(motion, loopStart, trigger);
+    int directStart = apply.IndexOf("entity_id: select.solax_remote_control_power_control_mode_direct\n            data:\n              option: Individual Setting - Duration Mode", StringComparison.Ordinal);
+    Assert.InRange(apply.IndexOf("entity_id: number.solax_remote_control_direct_timeout_mode_8", StringComparison.Ordinal), trigger, directStart);
+    int directMotion = apply.IndexOf("entity_id: select.solax_remote_control_direct_next_motion_mode_8", StringComparison.Ordinal);
+    Assert.InRange(directMotion, trigger, directStart);
+    foreach (var at in new[] { motion, directMotion })
+      Assert.StartsWith("            data:\n              option: VPP Off\n", apply[(apply.IndexOf('\n', at) + 1)..]);
+    Assert.DoesNotContain("remotecontrol_duration_8_direct", apply);
+    Assert.DoesNotContain("remotecontrol_timeout_8_9_direct", apply);
   }
 
   [Fact]

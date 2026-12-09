@@ -18,7 +18,7 @@ description: |-
   - Charge current: a bulk charge's (whole amps), else the maximum — "charging off" runs as the feed-in loop (RAM), not as 0 A (EEPROM).
   - Base work mode only when it changes (EEPROM). VPP doesn't start from Manual Mode (SolaX).
   - Run time of one command: the reconciler refreshes it while PV Control runs; if HA or PV Control stops, the inverter returns to its base work mode by itself within this time.
-  - Register 0xA7 depends on the VPP mode (SolaX "VPP function Definition of ESS"): WaitTimeout in modes 1/2, NextMotion in mode 8, ExecDuration in mode 9 — the integration labels it "timeout" for 8/9. Mode 8: 0xA0 = 160 = after the run time exit VPP to the base work mode (measured 2026-10-26: run time 120 s → left VPP after ~120 s).
+  - Mode 8's block: 0xA6 = the run time ("Timeout (Mode 8)": number.solax_remote_control_direct_timeout_mode_8; the loops: number.solax_remotecontrol_timeout, 30 s — their value is recomputed every poll, so a stale one must not run long if HA stops; 30 s was the loop block's 0xA6 before 2026.12.01), 0xA7 = NextMotion ("Next Motion (Mode 8)": select.solax_remote_control_direct_next_motion_mode_8; the loops: select.solax_inverter_remotecontrol_timeout_next_motion_mode_1_9) = "VPP Off" (0xA0 = 160): after the run time exit VPP to the base work mode (measured 2026-10-26: run time 120 s → left VPP after ~120 s). Since solax-modbus 2026.12.01; the default "Mode 6" / "default choice" (0xA1) would go on in self-consume, discharging the battery.
 mode: queued
 max: 5
 fields:
@@ -146,6 +146,16 @@ sequence:
               value: 0
           - action: number.set_value
             target:
+              entity_id: number.solax_remotecontrol_timeout
+            data:
+              value: 30
+          - action: select.select_option
+            target:
+              entity_id: select.solax_inverter_remotecontrol_timeout_next_motion_mode_1_9
+            data:
+              option: VPP Off
+          - action: number.set_value
+            target:
               entity_id: number.solax_remotecontrol_target_soc_8_9
             data:
               value: 100
@@ -183,14 +193,14 @@ sequence:
               value: "{{ push_w }}"
           - action: number.set_value
             target:
-              entity_id: number.solax_remotecontrol_duration_8_direct_2
+              entity_id: number.solax_remote_control_direct_timeout_mode_8
             data:
               value: "{{ duration_s }}"
-          - action: number.set_value
+          - action: select.select_option
             target:
-              entity_id: number.solax_remotecontrol_timeout_8_9_direct
+              entity_id: select.solax_remote_control_direct_next_motion_mode_8
             data:
-              value: 160
+              option: VPP Off
           - action: select.select_option
             target:
               entity_id: select.solax_power_control_mode_target_set_type_direct
