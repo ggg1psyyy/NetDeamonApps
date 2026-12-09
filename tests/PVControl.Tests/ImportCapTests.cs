@@ -219,10 +219,11 @@ public class ImportCapTests
 
   // ── ImportCapGuard ───────────────────────────────────────────────────────────────────
 
-  static GuardInput Live(double elapsed, double? importedWh, int gridW, int houseW, int evW = 1922, bool evOn = true, bool evPaused = false, int pvW = 260) =>
+  static GuardInput Live(double elapsed, double? importedWh, int gridW, int houseW, int evW = 1922, bool evOn = true, bool evPaused = false, int pvW = 260,
+    int nominalW = 1930, int startingW = 0) =>
     new(CapW: 9800, ElapsedSeconds: elapsed, ImportedWh: importedWh, GridImportW: gridW, HouseLoadW: houseW, PvW: pvW,
-      ExtraLoadsW: evW, ExtraLoadsOn: evOn, ExtraLoadsNominalW: 1930, ExtraLoadsPaused: evPaused,
-      MaxChargeA: 30, VoltageV: 245, ReactionSeconds: 90);
+      ExtraLoadsW: evW, ExtraLoadsOn: evOn, ExtraLoadsNominalW: nominalW, ExtraLoadsPaused: evPaused,
+      MaxChargeA: 30, VoltageV: 245, ReactionSeconds: 90, ExtraLoadsStartingW: startingW);
 
   [Fact]
   public void Guard_LiveCase_2026_10_25_0930_NoLimitNeeded()
@@ -301,7 +302,69 @@ public class ImportCapTests
   public void Guard_HeadroomForANewLoad_WithTheBatteryYielding()
   {
     var d = ImportCapGuard.Decide(Live(60, 160, 9300, 2324));
-    Assert.Equal(9800 - (2324 - 1922 - 260) - 1930, d.HeadroomW);
+    Assert.Equal(9800 - (2324 - 1922 - 260) - 1922, d.HeadroomW);   // the EV draws: what it measures
+  }
+
+  [Fact]
+  public void Guard_AnAskedLoadNotDrawing_ReservesNothing()
+  {
+    // Live 2026-12-09 09:01: EV on charge_now (Emergency) at 99 %, drawing 0, counted at its 6.9 kW: a forced charge got
+    // 1.6 kW of the 9.9-kW cap. Not starting up any more: nothing is reserved.
+    var full = ImportCapGuard.Decide(Live(60, 20, 1200, 1200, evW: 0, nominalW: 6900, pvW: 0));
+    Assert.Equal(9800 - 1200, full.HeadroomW);
+    Assert.Equal(30, full.ChargeLimitA);
+    Assert.False(full.PauseExtraLoads);
+  }
+
+  [Fact]
+  public void Guard_AnAskedLoadStartingUp_ReservesItsUsualPower()
+  {
+    var starting = ImportCapGuard.Decide(Live(60, 20, 1200, 1200, evW: 0, nominalW: 6900, pvW: 0, startingW: 6900));
+    Assert.Equal(9800 - 1200 - 6900, starting.HeadroomW);
+    Assert.True(starting.ChargeLimitA < 30);
+    var paused = ImportCapGuard.Decide(Live(60, 20, 1200, 1200, evW: 0, evPaused: true, nominalW: 6900, pvW: 0, startingW: 6900));
+    Assert.Equal(9800 - 1200, paused.HeadroomW);   // a paused load reserves nothing; its resume needs room for 6.9 kW + margin
+    Assert.False(paused.PauseExtraLoads);          // 8.6 kW room ≥ 6.9 + 0.5
+  }
+
+  [Fact]
+  public void Guard_ACarRampingUp_IsNotCountedTwice()
+  {
+    // The house load shows the car's 2.3 kW at once, its 2-min average only 300 W: the reserve is what it doesn't draw
+    // yet (6.9 − 2.3 kW), so house 1.2 + car 6.9 kW fit under the cap and nothing is paused.
+    var d = ImportCapGuard.Decide(Live(60, 20, 3500, 3500, evW: 300, nominalW: 6900, pvW: 0,
+      startingW: ImportCapGuard.StartingReserveW(6900, 2300)));
+    Assert.False(d.PauseExtraLoads);
+    Assert.Equal(9800 - 1200 - 6900, d.HeadroomW);
+    Assert.Equal(0, ImportCapGuard.StartingReserveW(6900, 7100));
+    Assert.Equal(6900, ImportCapGuard.StartingReserveW(6900, -5));
+  }
+
+  [Fact]
+  public void Load_SwitchedOnAt_ASessionAndEveryResume()
+  {
+    var load = new NetDeamon.apps.PVControl.Managers.SchedulableLoadRuntime(new NetDeamon.apps.PVControl.Managers.SchedulableLoadConfig { Name = "EV Charger" });
+    var t = new DateTime(2026, 12, 9, 9, 0, 0);
+    load.ObserveSwitch(true, t);
+    load.ObserveSwitch(true, t.AddMinutes(10));
+    Assert.Equal(t, load.SwitchedOnAt);                          // stays at the switch-on
+    load.ObserveSwitch(false, t.AddMinutes(11));                // the import cap pauses it
+    Assert.Null(load.SwitchedOnAt);
+    load.ObserveSwitch(true, t.AddMinutes(14));                 // resumed: starts up again
+    Assert.Equal(t.AddMinutes(14), load.SwitchedOnAt);
+    Assert.True(ImportCapGuard.IsStartingUp(t.AddMinutes(15), load.SwitchedOnAt, drawing: false));
+  }
+
+  [Theory]
+  [InlineData(120, false, true)]    // 2 min after the start, not drawing yet: starting up
+  [InlineData(179, false, true)]
+  [InlineData(180, false, false)]   // 3 min: it would draw by now (full car, nothing plugged in)
+  [InlineData(30, true, false)]     // drawing: counts what it measures
+  public void IsStartingUp_TheFirstThreeMinutesWithoutDraw(int secondsSinceStart, bool drawing, bool expected)
+  {
+    var now = new DateTime(2026, 12, 9, 9, 0, 0);
+    Assert.Equal(expected, ImportCapGuard.IsStartingUp(now, now.AddSeconds(-secondsSinceStart), drawing));
+    Assert.False(ImportCapGuard.IsStartingUp(now, null, false));   // not running
   }
 
   // Every change is an EEPROM write on the inverter (live 2026-10-26 05:37–06:06 ~40 changes in 0.1-A

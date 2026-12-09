@@ -1918,3 +1918,18 @@ not measured here: it would discharge the battery in grid_only). The loops get 3
 command's run time. Seen after the update (2026-12-09 08:48): the loop ran with timeout 0 and "default choice", mode 8
 active and in sync, the battery at 0 W.
 
+### The import cap reserves an EV only while it starts (2026-12-09)
+
+The guard counted an EV on `charge_now` at least at its usual power, so the cap held while the car still ramped up. With
+the wall box that power is 6.9 kW, and the EV mode is kept on `Emergency` (fixed tariff: charging as soon as the car is
+plugged in is fine): a full car (99 %) drawing nothing took 6.9 kW of the 9.9-kW cap, and a forced grid charge got
+1.6 kW (live 09:01; warm water's headroom was 1.8 kW, just above the heat pump's 1.7). Now only a load switched on less
+than 3 minutes ago (`ImportCapGuard.StartUp`; the HA automation waits 90 s for the car) that doesn't draw yet reserves
+its usual power; otherwise the loads count what they measure. The cost: a car that starts drawing much later (plugged in
+with `Emergency` on) isn't prepared for — the guard sees it within a cycle and reacts within the reaction time, like
+any other sudden load (an oven); late in a quarter that can leave the quarter a little over the cap. A paused load's
+resume still needs room for its usual power plus the margin, so it doesn't flap, and the resume counts as a new start
+(`SwitchedOnAt`: when the published charge_now last went on — the plan's session start stays at the original start
+through a pause). A starting load reserves its usual power less its live reading (`StartingReserveW`): the house load
+shows the ramp at once, the load's 2-min average only later, and the whole usual power on top would count it twice.
+

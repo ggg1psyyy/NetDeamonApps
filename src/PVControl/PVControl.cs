@@ -1239,6 +1239,8 @@ namespace NetDeamon.apps.PVControl
             ExtraLoadsW: _house.SchedulableLoads.Sum(l => l.PowerAverage?.GetAverage() ?? 0),
             ExtraLoadsOn: running.Count > 0,
             ExtraLoadsNominalW: running.Sum(l => l.LearnedPowerW),
+            ExtraLoadsStartingW: running.Where(l => ImportCap.ImportCapGuard.IsStartingUp(now, l.SwitchedOnAt, l.IsDrawingPower))
+              .Sum(l => ImportCap.ImportCapGuard.StartingReserveW(l.LearnedPowerW, l.Config.ActualPowerEntity is { } e && e.TryGetStateValue(out int w) ? w : 0)),
             ExtraLoadsPaused: _importCap.PauseExtraLoads,
             MaxChargeA: maxA,
             VoltageV: PVCC_Config.BatteryVoltageV,
@@ -1528,6 +1530,7 @@ namespace NetDeamon.apps.PVControl
         // The import cap — or an off-grid phase (OffGridTracker) — pauses a running load on top of its plan (the plan itself stays).
         bool capPaused = load.ChargeNow && (_importCap.PauseExtraLoads || _offGrid.Paused);
         string? pausedBy = !capPaused ? null : _offGrid.Paused ? $"Off-grid: paused ({_offGrid.Reason})" : $"Import cap: paused ({_importCap.Reason})";
+        load.ObserveSwitch(load.ChargeNow && !capPaused, now);
         await PVCC_EntityManager.SetStateAsync(load.ChargeNowEntity.EntityId, load.ChargeNow && !capPaused ? "ON" : "OFF");
         int powerAvgW = load.PowerAverage?.GetAverage() ?? 0;
         int netPvW = _house.CurrentAveragePVPower - Math.Max(0, _house.CurrentAverageHouseLoad - powerAvgW);

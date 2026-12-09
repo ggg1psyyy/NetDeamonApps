@@ -215,6 +215,15 @@ namespace NetDeamon.apps.PVControl.Managers
     /// </summary>
     public DateTime? SessionStartTime { get; internal set; }
 
+    /// <summary>When the published charge_now last went on (a session's start, or its resume after an import-cap or
+    /// off-grid pause); null while it is off. The import cap reserves the load's power from here while it starts up.</summary>
+    public DateTime? SwitchedOnAt { get; private set; }
+
+    /// <summary>Records the published charge_now (<see cref="SwitchedOnAt"/>).</summary>
+    /// <param name="on">Published on.</param>
+    /// <param name="now">Now.</param>
+    public void ObserveSwitch(bool on, DateTime now) => SwitchedOnAt = on ? SwitchedOnAt ?? now : null;
+
     /// <summary>
     /// The scheduling mode that was active when the current session started. Used by
     /// FindLoadWindow to bypass the minimum on-time latch when the user changes Mode mid-session

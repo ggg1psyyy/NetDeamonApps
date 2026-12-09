@@ -11,7 +11,9 @@ namespace NetDeamon.apps.PVControl.ImportCap;
 /// <param name="PvW">PV power now, W.</param>
 /// <param name="ExtraLoadsW">Measured power of the extra loads now (EV), W — also one that runs outside PVControl's switch.</param>
 /// <param name="ExtraLoadsOn">Extra loads asked to run (charge_now), whether or not they draw yet.</param>
-/// <param name="ExtraLoadsNominalW">Their usual power, W (counted while they ramp up, and to decide a resume).</param>
+/// <param name="ExtraLoadsNominalW">Their usual power, W (to decide a resume).</param>
+/// <param name="ExtraLoadsStartingW">Usual power of the asked loads still starting up (<see cref="ImportCapGuard.IsStartingUp"/>), W:
+/// counted before they draw. Any other asked load counts what it measures — a full car on charge_now reserves nothing.</param>
 /// <param name="ExtraLoadsPaused">The guard paused them last cycle.</param>
 /// <param name="MaxChargeA">Hardware charge current limit, A.</param>
 /// <param name="VoltageV">Battery voltage, V (W per A).</param>
@@ -19,7 +21,7 @@ namespace NetDeamon.apps.PVControl.ImportCap;
 public readonly record struct GuardInput(
   int CapW, double ElapsedSeconds, double? ImportedWh, int GridImportW, int HouseLoadW, int PvW,
   int ExtraLoadsW, bool ExtraLoadsOn, int ExtraLoadsNominalW, bool ExtraLoadsPaused,
-  double MaxChargeA, int VoltageV, int ReactionSeconds);
+  double MaxChargeA, int VoltageV, int ReactionSeconds, int ExtraLoadsStartingW = 0);
 
 /// <summary>Result of <see cref="ImportCapGuard.Decide"/>.</summary>
 /// <param name="ChargeLimitA">Battery charge current limit, A.</param>
@@ -51,6 +53,28 @@ public static class ImportCapGuard
   /// (e.g. a unit error), and the quarter is estimated from the power instead.</summary>
   public const int MaxPlausibleW = 45_000;
 
+  /// <summary>How long an asked load counts its usual power before it draws (the HA side waits 90 s for the car).</summary>
+  public static readonly TimeSpan StartUp = TimeSpan.FromMinutes(3);
+
+  /// <summary>
+  /// An asked load that may still start drawing: its session began less than <see cref="StartUp"/> ago and it doesn't draw
+  /// yet. Only such a load reserves its usual power; later, one that doesn't draw (a full car, nothing plugged in) reserves
+  /// nothing — live 2026-12-09: the EV on charge_now at 99 %, counted at its 6.9 kW, left a force charge 1.6 kW.
+  /// </summary>
+  /// <param name="now">Now.</param>
+  /// <param name="sessionStart">When the load was switched on (or resumed after a pause); null = off.</param>
+  /// <param name="drawing">It draws power.</param>
+  public static bool IsStartingUp(DateTime now, DateTime? sessionStart, bool drawing) =>
+    !drawing && sessionStart is { } s && now - s < StartUp;
+
+  /// <summary>
+  /// What a starting load reserves: its usual power less what it already draws. The house load shows the draw at once,
+  /// the load's own 2-min average only later — reserving the whole usual power on top would count the ramp twice.
+  /// </summary>
+  /// <param name="usualW">Its usual power, W.</param>
+  /// <param name="liveW">Its reading now, W.</param>
+  public static int StartingReserveW(int usualW, int liveW) => Math.Max(0, usualW - Math.Max(0, liveW));
+
   /// <summary>Remaining time after the reaction below which a change only matters for the next quarter, s.</summary>
   public const double MinEffectSeconds = 30;
 
@@ -71,11 +95,11 @@ public static class ImportCapGuard
     double budgetWh = Energy.Wh(g.CapW, TimeSpan.FromMinutes(TimeRange.SlotMinutes)) - imported - Energy.Wh(g.GridImportW, TimeSpan.FromSeconds(reaction));
     double allowedW = effective >= MinEffectSeconds ? Math.Min(g.CapW, budgetWh * 3600 / effective) : g.CapW;
 
-    // What the battery may take: the cap less the house's own net draw and the extra loads. A load
-    // asked to run counts at least its usual power (it may still ramp up); one drawing without being
-    // asked (the charger switched on outside PVControl) counts what it draws — it's import all the same.
+    // What the battery may take: the cap less the house's own net draw and the extra loads. The extra loads count what
+    // they draw (asked or not — the charger switched on outside PVControl is import all the same); one asked that is
+    // still starting up counts its usual power on top until it draws.
     int baseW = g.HouseLoadW - g.ExtraLoadsW - g.PvW;
-    int extraW = g.ExtraLoadsOn && !g.ExtraLoadsPaused ? Math.Max(g.ExtraLoadsW, g.ExtraLoadsNominalW) : g.ExtraLoadsW;
+    int extraW = g.ExtraLoadsW + (g.ExtraLoadsOn && !g.ExtraLoadsPaused ? g.ExtraLoadsStartingW : 0);
     double batteryW = allowedW - baseW - extraW;
     // Battery power → charge current, 0.1 A steps rounded down; the room unclamped, the limit within the hardware maximum.
     double RoomFor(double w) => Math.Max(0, Math.Floor(w / Math.Max(1, g.VoltageV) * 10) / 10);

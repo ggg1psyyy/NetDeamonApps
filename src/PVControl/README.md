@@ -167,6 +167,8 @@ The network power price (from 2027) counts the month's highest 15-min mean grid 
 2. **Then the extra loads are paused** (`charge_now` off, reason "Import cap: paused"; an off-grid pause says "Off-grid: paused", see Off-grid), until there is room for them again with a margin. Their plan stays. An HA automation outside this repo ("Car Charger") switches the EV on `charge_now`; it waits 1 min before acting, which `ImportCapReactionSeconds` covers.
 3. **Then warm-water heatings wait** until there is room for the heat pump.
 
+The extra loads count what they draw. One that was just switched on — a new session, or a resume after a pause — reserves what it doesn't draw yet of its usual power (`charge_power`) for up to 3 minutes until it draws (the car ramps up, the automation waits); after that an asked load that draws nothing (a full car, nothing plugged in, `Emergency` left on) reserves nothing. If it starts drawing later, the guard sees it in the next cycle like any other new load.
+
 Nothing reacts instantly (automation delays such as the EV's 1 min, inverter and car ramps), so the guard assumes the current power keeps flowing for `ImportCapReactionSeconds` (90 s) after any change. A change late in a quarter only takes effect in the next one. The plan respects the cap too: grid charging only gets what the load leaves under it, so NeedToCharge takes more cheap quarters at lower power, and PriorityPlus never plans a load over the cap.
 
 A finished quarter over `ImportCapWarnW` (9.95 kW) is logged as a warning and degrades health for an hour; one slightly over the 9.9 kW cap isn't.
