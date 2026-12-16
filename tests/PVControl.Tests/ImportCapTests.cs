@@ -425,13 +425,19 @@ public class ImportCapTests
     Assert.Equal(expected, ImportCapGuard.ShaveAboveFloor(soc, floor, shaving));
 
   [Theory]
-  [InlineData(null, 26137, 9900, true, 26100)]   // rounded down to 100 W
-  [InlineData(26100, 26250, 9900, true, 26100)]  // < 200 W change: kept
-  [InlineData(26100, 25800, 9900, true, 25800)]
-  [InlineData(null, 45000, 9900, true, 30000)]   // the number's range
-  [InlineData(5000, 4000, 9900, false, 9900)]    // shaving not allowed: the cap, as the loops always had
-  public void NextImportLimitW_Steps(int? previous, int shaveLimit, int cap, bool shaving, int expected) =>
-    Assert.Equal(expected, ImportCapGuard.NextImportLimitW(previous, shaveLimit, cap, shaving));
+  [InlineData(null, 26137, 1500, true, 30000)]   // the house far below the budget: parked, nothing to write
+  [InlineData(30000, 11700, 1500, true, 30000)]  // a quiet quarter's budget moving: still parked (it moved every 10–20 s)
+  [InlineData(30000, 11700, 9800, true, 11700)]  // within 2 kW of the budget: follows it, rounded down to 100 W
+  [InlineData(11700, 11850, 9800, true, 11700)]  // < 200 W change: kept
+  [InlineData(11700, 11300, 9800, true, 11300)]
+  [InlineData(11300, 11300, 8500, true, 11300)]  // 2.8 kW below: still followed (parked only 1 kW further away)
+  [InlineData(11300, 11300, 8200, true, 30000)]  // 3.1 kW below: parked again
+  [InlineData(9900, 10050, 9500, true, 9900)]    // steady shaving at the cap: followed, < 200 W change kept
+  [InlineData(9900, 9900, 6000, true, 30000)]    // the load gone: parked
+  [InlineData(null, 45000, 44000, true, 30000)]  // the number's range
+  [InlineData(11300, 11300, 9800, false, 9900)]  // shaving not allowed: the cap, as the loops always had
+  public void NextImportLimitW_OnlyWrittenWhenTheLoadIsNear(int? previous, int shaveLimit, int netDemand, bool shaving, int expected) =>
+    Assert.Equal(expected, ImportCapGuard.NextImportLimitW(previous, shaveLimit, netDemand, 9900, shaving));
 
   // Every change is an EEPROM write on the inverter (live 2026-10-26 05:37–06:06 ~40 changes in 0.1-A
   // steps). Lowered at once, by whole amps, as far as the room needs; raised only with twice the headroom.

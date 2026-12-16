@@ -989,7 +989,7 @@ namespace NetDeamon.apps.PVControl
           : "Import cap: battery shaving ended ({W} W, {Limit} W allowed)", shaveW > 0 ? shaveW : _shaveW, _importCap.ShaveLimitW);
       _shaveW = shaveW;
       _importLimitW = capW <= 0 ? ImportCap.ImportCapGuard.MaxShaveLimitW
-        : ImportCap.ImportCapGuard.NextImportLimitW(_importLimitW, _importCap.ShaveLimitW, capW, allowed);
+        : ImportCap.ImportCapGuard.NextImportLimitW(_importLimitW, _importCap.ShaveLimitW, _importCap.NetDemandW, capW, allowed);
     }
 
     /// <summary>The command attributes of sensor.pv_control_mode (no side effects: <see cref="UpdateInverterCommand"/> first).</summary>

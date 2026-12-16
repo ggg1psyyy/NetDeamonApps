@@ -1946,7 +1946,10 @@ Now the guard computes, beside its cap-clamped `AllowedW` (the charge limit and 
 spread over the time left after the battery's short reaction (`ShaveLimitW`, 30 s: a cycle plus HA's apply, against
 90 s for the EV) — above the cap while the quarter stayed under it — and what the grid's net demand without the battery
 (house load − PV) exceeds it (`ShaveNeedW`). The house load, not the loads' own 2-min averages, so a paused EV that
-still draws is bridged until it stops. The loops get the spread budget as their import limit (a separate automation:
+still draws is bridged until it stops. The loops get the spread budget as their import limit — only while the net demand
+is within 2 kW of it, else parked at 30 kW (first deployed it followed the budget always: in a quiet quarter the number
+was rewritten every 10–20 s, logbook noise for a value that only matters near the load; a jump from far below is seen
+in the next 15-s cycle, within the battery's reaction the budget allows for) — (a separate automation:
 through the command's `seq` every 15-s change would re-apply the whole mode-8 block and flip the in-sync sensor); a
 direct command carries the discharge in its power (`InverterCommand.ShaveW`, part of its identity, 100-W steps, lowered
 only by 300 W). The EV is still paused first — feeding the car from the battery would lose twice (battery → car) and

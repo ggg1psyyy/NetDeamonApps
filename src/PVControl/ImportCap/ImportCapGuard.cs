@@ -37,8 +37,9 @@ public readonly record struct GuardInput(
 /// under it, so a short spike costs no battery energy (<see cref="AllowedW"/> stays the cap at most).</param>
 /// <param name="ShaveNeedW">Battery discharge that keeps the quarter at <see cref="ShaveLimitW"/>, W: the grid's net demand
 /// without the battery (house load less PV — an extra load still drawing while its pause goes through included) above it.</param>
+/// <param name="NetDemandW">That net demand, W (house load less PV).</param>
 public readonly record struct GuardDecision(double ChargeLimitA, bool PauseExtraLoads, int HeadroomW, int AllowedW, double ProjectedKw, string Reason,
-  double RoomA = double.MaxValue, int ShaveLimitW = int.MaxValue, int ShaveNeedW = 0);
+  double RoomA = double.MaxValue, int ShaveLimitW = int.MaxValue, int ShaveNeedW = 0, int NetDemandW = 0);
 
 /// <summary>
 /// Keeps the mean grid import of every 15-min block under the cap: throttles the battery's grid
@@ -80,8 +81,9 @@ public static class ImportCapGuard
   /// <param name="liveW">Its reading now, W.</param>
   public static int StartingReserveW(int usualW, int liveW) => Math.Max(0, usualW - Math.Max(0, liveW));
 
-  /// <summary>How long a battery setpoint takes to act, s: one 15-s cycle plus HA's apply (the loop path's limit acts
-  /// within the integration's next poll). Much shorter than <see cref="GuardInput.ReactionSeconds"/>, which covers the EV.</summary>
+  /// <summary>How long a battery setpoint takes to act, s: one 15-s cycle plus HA's apply — also on the loop path, whose
+  /// limit is parked far above the load until a cycle sees it come near (<see cref="NextImportLimitW"/>). Much shorter than
+  /// <see cref="GuardInput.ReactionSeconds"/>, which covers the EV.</summary>
   public const int ShaveReactionSeconds = 30;
 
   /// <summary>Highest import limit handed to the inverter, W (its number's range; early in a quiet quarter the spread
@@ -93,6 +95,13 @@ public static class ImportCapGuard
 
   /// <summary>The import limit handed to the inverter changes by at least this, W.</summary>
   public const int ImportLimitStepW = 200;
+
+  /// <summary>The loops' import limit follows the budget only while the net demand is within this of it, W; otherwise it
+  /// stays parked at <see cref="MaxShaveLimitW"/> (no writes while nothing is near — it moved every 10–20 s in a quiet quarter).</summary>
+  public const int ImportLimitNearW = 2000;
+
+  /// <summary>Extra distance before a followed limit is parked again, W (no flapping at the edge).</summary>
+  public const int ImportLimitParkHysteresisW = 1000;
 
   /// <summary>Remaining time after the reaction below which a change only matters for the next quarter, s.</summary>
   public const double MinEffectSeconds = 30;
@@ -140,12 +149,13 @@ public static class ImportCapGuard
     int shaveLimitW = shaveEffective >= MinEffectSeconds
       ? (int)Math.Clamp(shaveBudgetWh * 3600 / shaveEffective, 0, MaxShaveLimitW)
       : g.CapW;
-    int shaveNeedW = Math.Max(0, g.HouseLoadW - g.PvW - shaveLimitW);
+    int netDemandW = g.HouseLoadW - g.PvW;
+    int shaveNeedW = Math.Max(0, netDemandW - shaveLimitW);
     string reason = pause ? $"extra loads paused: {allowedW / 1000:F1} kW allowed, house {baseW / 1000.0:F1} kW"
       : limitA < g.MaxChargeA ? $"charge limited to {limitA:F1} A: {allowedW / 1000:F1} kW allowed for the rest of the quarter"
       : "no limit needed";
     if (g.ImportedWh is not null && !plausible) reason += $" (counter implausible: {g.ImportedWh / 1000:F1} kWh, estimated)";
-    return new GuardDecision(limitA, pause, headroom, (int)allowedW, Math.Round(projectedKw, 2), reason, roomA, shaveLimitW, shaveNeedW);
+    return new GuardDecision(limitA, pause, headroom, (int)allowedW, Math.Round(projectedKw, 2), reason, roomA, shaveLimitW, shaveNeedW, netDemandW);
   }
 
   /// <summary>
@@ -172,17 +182,26 @@ public static class ImportCapGuard
   public static bool ShaveAboveFloor(double socPct, double floorPct, bool shaving) => socPct > floorPct + (shaving ? 0 : 1);
 
   /// <summary>
-  /// The import limit handed to the inverter's loops (they discharge the battery above it), W, rounded down to 100 W; a
-  /// change of less than <see cref="ImportLimitStepW"/> keeps the last one. Without shaving: the cap, as the loop always had.
+  /// The import limit handed to the inverter's loops (they discharge the battery above it), W. Only written when it matters:
+  /// while the net demand is within <see cref="ImportLimitNearW"/> of the spread budget the limit follows the budget (rounded
+  /// down to 100 W, a change of less than <see cref="ImportLimitStepW"/> keeps the last one); otherwise it is parked at
+  /// <see cref="MaxShaveLimitW"/>, parked again only <see cref="ImportLimitParkHysteresisW"/> further away. A jump from far
+  /// below is seen in the next cycle — within the battery's reaction time the budget already allows for. Without shaving:
+  /// the cap, as the loop always had.
   /// </summary>
   /// <param name="previousW">Limit published last; null = none yet.</param>
   /// <param name="shaveLimitW">The spread budget (<see cref="GuardDecision.ShaveLimitW"/>), W.</param>
+  /// <param name="netDemandW">House load less PV now (<see cref="GuardDecision.NetDemandW"/>), W.</param>
   /// <param name="capW">The cap, W.</param>
   /// <param name="shaving">Shaving allowed (enabled, the SoC above the floor).</param>
-  public static int NextImportLimitW(int? previousW, int shaveLimitW, int capW, bool shaving)
+  public static int NextImportLimitW(int? previousW, int shaveLimitW, int netDemandW, int capW, bool shaving)
   {
-    int target = shaving ? Math.Min(shaveLimitW, MaxShaveLimitW) / 100 * 100 : capW;
-    return previousW is { } p && Math.Abs(target - p) < ImportLimitStepW ? p : target;
+    if (!shaving) return capW;
+    int budget = Math.Min(shaveLimitW, MaxShaveLimitW) / 100 * 100;
+    bool following = previousW is { } prev && prev < MaxShaveLimitW;
+    bool near = netDemandW >= budget - ImportLimitNearW - (following ? ImportLimitParkHysteresisW : 0);
+    int target = near ? budget : MaxShaveLimitW;
+    return previousW is { } p && near && following && Math.Abs(target - p) < ImportLimitStepW ? p : target;
   }
 
   /// <summary>

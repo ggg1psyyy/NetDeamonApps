@@ -2,10 +2,10 @@ alias: PV Control - Import Limit
 description: |-
   Keeps the inverter's import limit (number.solax_remotecontrol_import_limit) at PV Control's import_limit_w (sensor.pv_control_mode). The solax-modbus mode-8 loops read it on every poll and discharge the battery by what house load − PV − push exceeds it ("import shaving", after every loop mode).
 
-  - import_limit_w: the quarter's unused import budget spread over the time left (the import cap, more while the quarter so far stayed under it), in 100-W steps, changed by ≥ 200 W; the cap itself when shaving is off or the battery is at its floor.
+  - import_limit_w: 30 kW (parked: nothing written) while house load − PV is more than 2 kW below the quarter's unused import budget spread over the time left; within it that budget (the import cap, more while the quarter so far stayed under it), in 100-W steps, changed by ≥ 200 W, parked again 3 kW below; the cap itself when shaving is off or the battery is at its floor.
   - Only while a loop runs (select.solax_remotecontrol_power_control_mode not Disabled): the direct commands carry their discharge in the push power, script.pv_control_apply_mode writes the limit when it starts a loop.
   - PV Control's last cycle older than 2 min: back to the cap (cap_kw; 30 kW with the cap off, never 0 — that would shave every import), so a stale low limit early in a quarter can't run on — nor a stale high one that lets the import pass the cap.
-  - The number is RAM (no EEPROM): writing it often costs nothing.
+  - The number is RAM (no EEPROM); it's only written when the load comes near the budget, so the logbook stays quiet.
 mode: queued
 max: 2
 triggers:
