@@ -240,8 +240,8 @@ namespace NetDeamon.apps.PVControl
     /// the import cap guard assumes the current power continues that long.</summary>
     public int ImportCapReactionSeconds { get; set; } = 90;
     /// <summary>The battery helps keep the import cap: it discharges what the quarter's mean needs above the cap (after the
-    /// grid charge is throttled; the extra loads are still paused, the battery bridges until that goes through), never
-    /// below the mode's floor. Off: the loops shave above the cap as before, a direct command doesn't.</summary>
+    /// grid charge is throttled; the extra loads are still paused, the battery bridges until that goes through), down to
+    /// the absolute minimum. Off: the loops shave above the cap as before, a direct command doesn't.</summary>
     public bool ImportCapBatteryShave { get; set; } = true;
     /// <summary>VPP (remote-controlled) grid charge power at 0 % SoC, W — the default line until the curve is
     /// learned (<see cref="Managers.VppChargeCurve"/>).</summary>

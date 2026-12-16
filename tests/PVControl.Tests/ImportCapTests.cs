@@ -417,10 +417,10 @@ public class ImportCapTests
     Assert.Equal(expected, ImportCapGuard.NextShaveW(previous, need, allowed));
 
   [Theory]
-  [InlineData(21, 20, false, false)]   // the usual winter state: 1 % above the floor doesn't start
-  [InlineData(22, 20, false, true)]
-  [InlineData(21, 20, true, true)]     // a running shave goes on down to the floor
-  [InlineData(20, 20, true, false)]
+  [InlineData(13, 12, false, false)]   // 1 % above the absolute minimum doesn't start
+  [InlineData(14, 12, false, true)]
+  [InlineData(13, 12, true, true)]     // a running shave goes on down to the floor
+  [InlineData(12, 12, true, false)]
   public void ShaveAboveFloor_StartsTwoPercentAbove(int soc, int floor, bool shaving, bool expected) =>
     Assert.Equal(expected, ImportCapGuard.ShaveAboveFloor(soc, floor, shaving));
 
@@ -707,6 +707,8 @@ public class HaFilesTests
     Assert.Contains("if cycle_age_s < 120 else cap_w", limit);
     // ApplyMode starts a loop with the same limit
     Assert.Contains("state_attr('sensor.pv_control_mode', 'import_limit_w')", apply);
+    // the No-Discharge loop (it discharges only for the shaving) shaves down to the absolute minimum, not the preferred one
+    Assert.Contains("'shave_floor_pct' if loop == 'Enabled No Discharge' else 'min_soc_pct'", apply);
     // a direct discharge for the cap runs 180 s, refreshed after 60 s: it ends within 3 min if PV Control stops
     Assert.Contains("duration_s: \"{{ 180 if shaving else 1200 }}\"", sync);
     Assert.Contains("{{ c if c > 0 else 30000 }}", limit);   // never 0 (that would shave every import)

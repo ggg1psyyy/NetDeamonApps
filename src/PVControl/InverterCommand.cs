@@ -149,9 +149,13 @@ public readonly record struct InverterCommand(InverterModes Mode, int BatteryPow
   /// <param name="mode">Mode now.</param>
   /// <param name="planBulk">Bulk in the plan's running slot.</param>
   /// <param name="forced">The user forces force_charge (mode override).</param>
+  /// <param name="shaving">The import cap needs the battery to discharge (<see cref="ShaveW"/>): a bulk charge doesn't start
+  /// then — Manual Mode can't discharge, the VPP path can (a refill below the preferred minimum after a shave).</param>
+  /// <param name="runningBulk">A bulk charge runs already: it stays (leaving Manual Mode is an EEPROM write; the cap has
+  /// throttled its current to 0 A).</param>
   /// <returns>True: bulk.</returns>
-  public static bool BulkFor(InverterModes mode, bool planBulk, bool forced) =>
-    mode == InverterModes.force_charge && (forced || planBulk);
+  public static bool BulkFor(InverterModes mode, bool planBulk, bool forced, bool shaving = false, bool runningBulk = false) =>
+    mode == InverterModes.force_charge && (forced || planBulk) && (!shaving || runningBulk);
 
   /// <summary>Change of the planned charge's target SoC that's shown at once, % (<see cref="SteadyTarget"/>).</summary>
   public const int TargetStepPct = 2;

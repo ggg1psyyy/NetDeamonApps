@@ -10,7 +10,7 @@ description: |-
     - feedin_priority, or normal with charging off → "Enabled Feedin Priority": battery 0 W while PV covers the house, else the deficit (down to the loop's minimum SoC); the surplus is exported.
     - export not allowed → "Negative Injection Price": PV feeds the house and charges the battery (target SoC 100 %; charge share 100 % of the BMS charge power, 0 % with charging off or feedin_priority: then PV only covers the house and the rest is curtailed), the PV limit is lowered so nothing is exported; a deficit comes from the battery.
     - The loops' push power (number.solax_remotecontrol_push_mode_power_8_9) is set to 0: since solax-modbus 2026.12.01 "Enabled No Discharge" adds it to its own result as a charge bias (a leftover −8000 W would have charged from the grid in grid_only); the other loops compute their own.
-    - Loop minimum SoC = PV Control's hard floor (the larger of this and selfuse_discharge_min_soc applies). Every loop ends with the integration's import shaving: it discharges the battery by what house load − PV − push exceeds number.solax_remotecontrol_import_limit (read on every poll). The limit is PV Control's import_limit_w — the quarter's unused budget spread over the time left, so a short spike early in a quarter costs no battery energy; the automation "PV Control - Import Limit" keeps it current between applies.
+    - Loop minimum SoC = PV Control's hard floor (the larger of this and selfuse_discharge_min_soc applies); for "Enabled No Discharge" the absolute minimum (shave_floor_pct): that loop discharges only for the import shaving, and the cap matters more than the preferred minimum. Every loop ends with the integration's import shaving: it discharges the battery by what house load − PV − push exceeds number.solax_remotecontrol_import_limit (read on every poll). The limit is PV Control's import_limit_w — the quarter's unused budget spread over the time left, so a short spike early in a quarter costs no battery energy; the automation "PV Control - Import Limit" keeps it current between applies.
   - Everything else: base work mode Self Use and VPP mode 8 (_direct, fixed push power) or off. The loop is stopped first (sub-mode Disabled) whenever another mode is applied (a running loop would overwrite mode 8), so the two never write mode 8 together. VPP off is skipped under the feedin_priority loop, which runs mode 8 itself.
 
   Values:
@@ -128,7 +128,7 @@ sequence:
             target:
               entity_id: number.keller_solax_inverter_remotecontrol_minimum_soc_mode_8_9
             data:
-              value: "{{ [state_attr('sensor.pv_control_mode', 'min_soc_pct') | int(10), 10] | max }}"
+              value: "{{ [state_attr('sensor.pv_control_mode', 'shave_floor_pct' if loop == 'Enabled No Discharge' else 'min_soc_pct') | int(state_attr('sensor.pv_control_mode', 'min_soc_pct') | int(10)), 10] | max }}"
           - action: number.set_value
             target:
               entity_id: number.solax_remotecontrol_import_limit

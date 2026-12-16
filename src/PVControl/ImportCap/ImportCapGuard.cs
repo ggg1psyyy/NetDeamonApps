@@ -163,11 +163,11 @@ public static class ImportCapGuard
   }
 
   /// <summary>
-  /// The battery may shave: the SoC above the mode's floor — starting only 2 % above it, so a battery at the floor doesn't
-  /// start and stop with every percent (live winter state: 21 % at a 20 % floor).
+  /// The battery may shave: the SoC above the floor — starting only 2 % above it, so a battery at the floor doesn't start
+  /// and stop with every percent.
   /// </summary>
   /// <param name="socPct">SoC now, %.</param>
-  /// <param name="floorPct">The floor PVControl sends with the mode (min_soc_pct), %.</param>
+  /// <param name="floorPct">The absolute minimum (the cap matters more than the preferred minimum), %.</param>
   /// <param name="shaving">It shaves already.</param>
   public static bool ShaveAboveFloor(double socPct, double floorPct, bool shaving) => socPct > floorPct + (shaving ? 0 : 1);
 

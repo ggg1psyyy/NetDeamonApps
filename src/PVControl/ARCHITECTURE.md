@@ -1954,8 +1954,13 @@ could empty the battery within an hour at 11 kW; the user chose "battery only fo
 
 Wear: only what the mean needs is discharged (1 kW over the budget for a whole quarter is 0.25 kWh — small next to a
 daily cycle); the cost is conversion loss and evening energy the plan had counted on, which the next plan run sees.
-The floor is the mode's own (`min_soc_pct`), starting only 2 % above it (the usual winter state, 21 % at a 20 % floor,
-would otherwise start and stop with each percent — there the net does nothing). A direct discharge replaces the charge (the guard's room
+The floor is the absolute minimum (the inverter's + 2 %, 12 %), not the preferred one: staying under the cap matters more
+than keeping a preferred reserve (user 2026-12-16; the inverter stops discharging at its own minimum in any case). It
+starts only 2 % above it, so a battery at the floor doesn't start and stop with each percent. The loop "Enabled No
+Discharge" gets it as its minimum SoC — it discharges only for the shaving there; the feed-in and negative-price loops
+keep the mode's floor, which also bounds their own deficit discharge, so they shave only down to that. Below the
+preferred minimum the plan refills as for any other drop; that refill doesn't start as a bulk charge while the shave is
+still needed (`BulkFor`: Manual Mode can't discharge — the VPP path takes over, and nothing has entered Manual Mode yet). A direct discharge replaces the charge (the guard's room
 leaves a charge running while an EV pause goes through: netting the two would still charge) and runs 180 s (not the
 1200 s run time) so it ends within 3 min if PVControl stops; the loops' limit falls back to the cap when PVControl's
 last cycle is older than 2 min. Not covered: a bulk charge (leaving Manual Mode is an EEPROM write; its charge is

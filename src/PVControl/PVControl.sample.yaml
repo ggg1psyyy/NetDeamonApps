@@ -151,7 +151,7 @@ NetDeamon.apps.PVControl.PVConfig:
   # How long a requested change takes to show at the meter (automation delays, ramps), s
   ImportCapReactionSeconds: 90
   # The battery helps keep the cap: it discharges only what the quarter's mean needs above it (after a grid charge is
-  # throttled; the EV is still paused, the battery bridges until that goes through), never below the mode's floor
+  # throttled; the EV is still paused, the battery bridges until that goes through), down to the absolute minimum SoC
   ImportCapBatteryShave: true
   # Remote-controlled (VPP) grid charging is limited by the inverter, falling with the SoC (SolaX G4:
   # 5.07 kW at 21 %, 3.33 kW at 63 %; Manual Force Charge 7.45 kW). Default line W = At0 + Slope × SoC

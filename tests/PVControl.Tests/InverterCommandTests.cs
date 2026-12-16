@@ -210,4 +210,11 @@ public class InverterCommandTests
     var next = InverterCommand.Next(c, InverterModes.force_charge_grid_only, 0, false, 230, shaveW: 1500);
     Assert.Equal(7, next.Seq);   // unchanged over a restart
   }
+
+  [Theory]
+  [InlineData(false, false, true)]   // plain bulk
+  [InlineData(true, false, false)]   // a shave is needed: the VPP path, which can discharge
+  [InlineData(true, true, true)]     // a bulk charge already running stays (EEPROM)
+  public void BulkFor_NotStartedWhileTheBatteryShaves(bool shaving, bool runningBulk, bool expected) =>
+    Assert.Equal(expected, InverterCommand.BulkFor(InverterModes.force_charge, planBulk: true, forced: false, shaving, runningBulk));
 }

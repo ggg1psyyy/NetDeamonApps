@@ -955,7 +955,7 @@ namespace NetDeamon.apps.PVControl
       _chargeLimitA = limitA;
       // The cap only counts below what the path charges anyway: VPP by the SoC curve, bulk at the maximum.
       bool forced = _house.OverrideMode == InverterModes.force_charge;
-      bool bulk = InverterCommand.BulkFor(mode, state.Bulk, forced);
+      bool bulk = InverterCommand.BulkFor(mode, state.Bulk, forced, _shaveW > 0, _inverterCommand?.Bulk == true);
       int vppW = _house.VppCurve.MaxW(_house.Battery.BatterySoc);
       double pathW = bulk ? maxA * voltage : Math.Min(maxA * voltage, vppW);
       _chargeThrottled = gridCharging && limitA * voltage < pathW;
@@ -972,7 +972,8 @@ namespace NetDeamon.apps.PVControl
 
     /// <summary>
     /// The battery's part of the import cap: the shave setpoint a direct command discharges and the import limit the loops
-    /// shave above — only what the quarter's mean needs, never below the mode's floor, and only with
+    /// shave above — only what the quarter's mean needs, down to the absolute minimum (the cap matters more than the
+    /// preferred minimum, user 2026-12-16; the inverter stops discharging at its own minimum anyway), and only with
     /// <see cref="PVConfig.ImportCapBatteryShave"/>. The EV is still paused first; the battery covers what can't be
     /// paused and bridges until a pause goes through.
     /// </summary>
@@ -981,7 +982,7 @@ namespace NetDeamon.apps.PVControl
     {
       int capW = PVCC_Config.MaxGridImportW;
       bool allowed = capW > 0 && PVCC_Config.ImportCapBatteryShave && !_house.Battery.IsSoCUnavailable(now)
-        && ImportCap.ImportCapGuard.ShaveAboveFloor(_house.Battery.BatterySoc, ModeFloorPct, _shaveW > 0);
+        && ImportCap.ImportCapGuard.ShaveAboveFloor(_house.Battery.BatterySoc, _house.Battery.AbsoluteMinimalSoC, _shaveW > 0);
       int shaveW = ImportCap.ImportCapGuard.NextShaveW(_shaveW, _importCap.ShaveNeedW, allowed);
       if ((shaveW > 0) != (_shaveW > 0))
         PVCC_Logger.LogInformation(shaveW > 0 ? "Import cap: the battery shaves {W} W ({Limit} W allowed for the rest of the quarter)"
@@ -1017,6 +1018,8 @@ namespace NetDeamon.apps.PVControl
       // the battery's shaving: in a direct command's power (shave_w), the loops' import limit (HA writes it on change)
       ["shave_w"] = command.ShaveW,
       ["shave_need_w"] = _shaveW,
+      // the loop "Enabled No Discharge" shaves down to it (HA); without battery shaving the mode's floor, as before
+      ["shave_floor_pct"] = PVCC_Config.ImportCapBatteryShave ? _house.Battery.AbsoluteMinimalSoC : ModeFloorPct,
       ["import_limit_w"] = _importLimitW ?? (PVCC_Config.MaxGridImportW > 0 ? PVCC_Config.MaxGridImportW : ImportCap.ImportCapGuard.MaxShaveLimitW),
       ["voltage_v"] = PVCC_Config.BatteryVoltageV,
       ["battery_current_a"] = command.CurrentA,
