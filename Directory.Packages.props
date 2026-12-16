@@ -7,21 +7,21 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- NetDaemon (match the HA add-on's version) -->
-    <PackageVersion Include="NetDaemon.AppModel" Version="26.43.1" />
-    <PackageVersion Include="NetDaemon.Client" Version="26.43.1" />
-    <PackageVersion Include="NetDaemon.Extensions.Logging" Version="26.43.1" />
-    <PackageVersion Include="NetDaemon.Extensions.Mqtt" Version="26.43.1" />
-    <PackageVersion Include="NetDaemon.Extensions.Scheduling" Version="26.43.1" />
-    <PackageVersion Include="NetDaemon.Extensions.Tts" Version="26.43.1" />
-    <PackageVersion Include="NetDaemon.HassModel" Version="26.43.1" />
-    <PackageVersion Include="NetDaemon.Runtime" Version="26.43.1" />
+    <PackageVersion Include="NetDaemon.AppModel" Version="26.48.1" />
+    <PackageVersion Include="NetDaemon.Client" Version="26.48.1" />
+    <PackageVersion Include="NetDaemon.Extensions.Logging" Version="26.48.1" />
+    <PackageVersion Include="NetDaemon.Extensions.Mqtt" Version="26.48.1" />
+    <PackageVersion Include="NetDaemon.Extensions.Scheduling" Version="26.48.1" />
+    <PackageVersion Include="NetDaemon.Extensions.Tts" Version="26.48.1" />
+    <PackageVersion Include="NetDaemon.HassModel" Version="26.48.1" />
+    <PackageVersion Include="NetDaemon.Runtime" Version="26.48.1" />
     <!-- Data -->
     <PackageVersion Include="linq2db" Version="6.5.1" />
-    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <!-- MidiControl -->
     <PackageVersion Include="SixLabors.ImageSharp.Drawing" Version="2.1.7" />
     <!-- Tests -->
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />

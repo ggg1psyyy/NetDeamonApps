@@ -45,7 +45,7 @@ public static class PluginLoader
   }
 
   /// <summary>The plugin of a folder: <c>&lt;FolderName&gt;.dll</c> in it (deployed: <c>apps/plugins/&lt;Name&gt;/</c>), else the one
-  /// assembly with a <c>.deps.json</c> (a project's build output, e.g. <c>bin/Debug/net10.0</c>).</summary>
+  /// assembly with a <c>.deps.json</c> (a project's build output, e.g. <c>bin/Debug/net11.0</c>).</summary>
   /// <param name="folder">The folder.</param>
   private static AppPlugin? PluginIn(string folder)
   {

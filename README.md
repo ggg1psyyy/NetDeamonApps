@@ -1,6 +1,6 @@
 # NetDeamonApps
 
-NetDaemon 6 home automation apps for Home Assistant, written in C# (.NET 10.0): a small host that loads any number
+NetDaemon 7 home automation apps for Home Assistant, written in C# (.NET 11.0): a small host that loads any number
 of app plugins, one plugin per app — each its own project, buildable and testable on its own.
 
 > Developed with assistance from [Claude Code](https://claude.ai/code) (Anthropic) — used throughout for architecture decisions, bug diagnosis, code generation, and test authoring.
@@ -23,7 +23,7 @@ of app plugins, one plugin per app — each its own project, buildable and testa
 | [`deploy/`](deploy/README.md) | Deploy to the NetDaemon add-on and PVControl's HA automations |
 | [`tools/LoadBacktest`](tools/LoadBacktest/README.md) | Offline backtest of load forecast models |
 
-Deployed (`/config/netdaemon6`):
+Deployed (`/config/netdaemon7`, the "NetDaemon V7 (.NET 11)" add-on):
 
 ```
 NetDeamonApps.dll …             the host
@@ -39,7 +39,7 @@ dotnet publish src/Host -c Release    # Publish the host with every app plugin (
 dotnet test                           # All tests (one project: dotnet test tests/PVControl.Tests)
 ```
 
-Deploy with `python deploy/deploy.py apps` (see [`deploy/README.md`](deploy/README.md)), or copy `src/Host/bin/Release/net10.0/publish/` to `/config/netdaemon6` on your Home Assistant instance (NetDaemon 6 add-on) or your custom deployment folder.
+Deploy with `python deploy/deploy.py apps` (see [`deploy/README.md`](deploy/README.md)), or copy `src/Host/bin/Release/net11.0/publish/` to `/config/netdaemon7` on your Home Assistant instance (NetDaemon V7 add-on) or your custom deployment folder.
 
 The build gets its version from git: `0.5.<commit count>+<short hash>`, with `.dirty` appended when it was built with uncommitted changes (e.g. `0.5.233+1bdea38`, `0.5.233+1bdea38.dirty`). After a deploy, `sensor.pv_control_version` / `sensor.heating_test_version` and the devices' "Firmware" show it; their history shows every deploy. Building needs `git` on the path, otherwise the version is `1.0.0`.
 
@@ -49,7 +49,7 @@ For local development, set `ASPNETCORE_ENVIRONMENT=Development` and configure `s
 
 ```bash
 dotnet build src/HeatingTest
-dotnet run --project src/Host -- --plugins "$PWD/src/HeatingTest/bin/Debug/net10.0"
+dotnet run --project src/Host -- --plugins "$PWD/src/HeatingTest/bin/Debug/net11.0"
 ```
 
 (A full path: `dotnet run` starts the host in `src/Host`, where it finds `appsettings.json`.) `--plugins <folder>` loads a plugin's build output (or a folder of plugin folders) in addition to the deployed

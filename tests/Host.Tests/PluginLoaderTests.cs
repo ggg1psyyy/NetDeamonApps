@@ -47,9 +47,9 @@ public class PluginLoaderTests : IDisposable
   [Fact]
   public void Discover_AProjectsBuildOutput_ByItsDepsJson()
   {
-    // `--plugins src/MidiControl/bin/Debug/net10.0`: the folder is named net10.0; the project's own assembly is the
+    // `--plugins src/MidiControl/bin/Debug/net11.0`: the folder is named net11.0; the project's own assembly is the
     // one with a .deps.json (its dependencies have none).
-    var dir = Path.Combine(_root, "net10.0");
+    var dir = Path.Combine(_root, "net11.0");
     Directory.CreateDirectory(dir);
     foreach (var f in new[] { "MidiControl.dll", "MidiControl.deps.json", "SixLabors.ImageSharp.dll", "NetDaemon.AppModel.dll" })
       File.WriteAllText(Path.Combine(dir, f), "");

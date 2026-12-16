@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-NetDaemon 6 home automation apps written in C# (.NET 10.0) for Home Assistant: a host (`src/Host`) that loads one plugin per app, each its own project under `src/` with its tests in `tests/<Project>.Tests`. **Each project has its own `CLAUDE.md`** (architecture, tests) and `README.md`. Apps:
+NetDaemon 7 home automation apps written in C# (.NET 11.0) for Home Assistant: a host (`src/Host`) that loads one plugin per app, each its own project under `src/` with its tests in `tests/<Project>.Tests`. **Each project has its own `CLAUDE.md`** (architecture, tests) and `README.md`. Apps:
 - **PVControl** — Solar/battery optimization with dynamic EPEX Spot pricing, load forecasting, and scheduling of extra loads (EV charger) and warm-water heating (heat pump one-time heatings)
 - **DataLogger** — Logs energy sensor history to SQLite for ML training
 - **HeatingTest** — Automated step test of the heat pump's heating-curve level (test/reference nights) with its own SQLite log; independent of PVControl, `Enabled: false` in its YAML switches it off completely
@@ -18,7 +18,7 @@ Shared code: `src/Common` (each basic calculation once — use it instead of wri
 ```bash
 dotnet build                          # Debug build
 dotnet build -c Release               # Release build
-dotnet publish src/Host -c Release    # Publish host + plugins (src/Host/bin/Release/net10.0/publish)
+dotnet publish src/Host -c Release    # Publish host + plugins (src/Host/bin/Release/net11.0/publish)
 python deploy/deploy.py apps          # Publish, copy to the add-on, restart, verify (deploy/README.md)
 dotnet test                          # Run all unit tests (not on a small machine, see below; one project: dotnet test tests/PVControl.Tests)
 ```

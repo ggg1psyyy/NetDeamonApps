@@ -6,7 +6,7 @@
         "type": "coreclr",
         "request": "launch",
         "name": "Launch Program",
-        "program": "${workspaceFolder}/src/Host/bin/Debug/net10.0/NetDeamonApps.dll",
+        "program": "${workspaceFolder}/src/Host/bin/Debug/net11.0/NetDeamonApps.dll",
         "console": "integratedTerminal",
         "cwd": "${workspaceFolder}/src/Host/",
         "env": {

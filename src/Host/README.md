@@ -10,7 +10,7 @@ plugins. It has no apps of its own. The HA add-on starts `NetDeamonApps.dll`, so
 - every `apps/plugins/<Name>/<Name>.dll` next to the host (where `dotnet publish src/Host` puts every `AppPlugin` of
   `Host.csproj`, with its YAML and its own dependencies),
 - and every folder given with `--plugins <folder>`: a plugin folder, a folder of plugin folders, or a project's build
-  output (`bin/Debug/net10.0` — its assembly is the one with a `.deps.json`); the YAML there is read too.
+  output (`bin/Debug/net11.0` — its assembly is the one with a `.deps.json`); the YAML there is read too.
 
 Each plugin's apps are registered like the host's own (`AddAppsFromAssembly`). Plugins load into the default load
 context: NetDaemon's types, Common and SQLite always come from the host, so `[NetDaemonApp]` is the same type in every

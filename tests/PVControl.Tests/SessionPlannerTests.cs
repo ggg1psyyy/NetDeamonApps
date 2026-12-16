@@ -369,7 +369,8 @@ public class SessionPlannerTests : TestBase
   [InlineData("07:00:00", true, 7, 0)]
   [InlineData("6:45:00", true, 6, 45)]
   [InlineData("off", false, 0, 0)]
-  [InlineData("24:00", false, 0, 0)]
+  [InlineData("24:00", true, 0, 0)]    // ISO 8601 end of day = midnight (accepted since .NET 11; .NET 10 refused it)
+  [InlineData("24:30", false, 0, 0)]
   [InlineData("", false, 0, 0)]
   [InlineData(null, false, 0, 0)]
   public void ReadyBy_Parse(string? text, bool ok, int h, int m)

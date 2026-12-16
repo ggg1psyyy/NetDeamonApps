@@ -10,7 +10,7 @@ src/Host/appsettings.json. Only Python's standard library, plus PyYAML for `ha` 
 import argparse, datetime, fnmatch, io, json, os, re, shutil, subprocess, sys, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PUBLISH = os.path.join(ROOT, 'src', 'Host', 'bin', 'Release', 'net10.0', 'publish')
+PUBLISH = os.path.join(ROOT, 'src', 'Host', 'bin', 'Release', 'net11.0', 'publish')
 HA_FILES = os.path.join(ROOT, 'src', 'PVControl', 'HA')
 # Never overwritten in the add-on folder: the live settings and every app's data.
 KEEP = ['appsettings*.json', '*.db', '*.db-shm', '*.db-wal', '*.db.bak*', 'held_prices.json', 'totals.json', '*.yaml.bak-*']
