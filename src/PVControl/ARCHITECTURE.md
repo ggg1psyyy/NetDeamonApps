@@ -2000,3 +2000,23 @@ when they happen: the thaw day itself (12-11: 0.64 kWh forecast, 4.6 actual); a 
 for one day; a spell longer than about six weeks moves the reference. No
 temperature rule for the melt: the first lit day with a normal yield ends the state, whatever melted it.
 
+### A drift band under an enforced minimum (2026-12-16)
+
+Under the fixed tariff with the preferred minimum enforced (25 %) the battery went 24–28 % in a sawtooth: six
+1–2.5-minute top-up charges at 7 kW in a day (09:15, 10:40, 12:30, 13:10, 16:30, 19:15), four of them followed by
+normal spending the top-up again. The cause was the end rule: the plan must end at the preferred minimum and the DP
+aims a quarter % above it (no euro at 19.9x %), so read at exactly 25 % (whole %) every plan held a 1-% top-up somewhere
+— a tie at the flat price, placed wherever the state grid put it (replayed 19:15: at 22:00), and sooner or later in the
+current quarter. A started charge runs at least a minute (~1 % at 7 kW), the top-up was then above the minimum, and
+at the flat price spending it in normal tied with keeping it (the deviation cost favours normal). The battery also
+drifts in a hold (~10 W measured, ~1 % in 10 h), which made the reading cross from 26 to 25 again.
+
+So a hold or a charge may sit up to `DpOptions.EnforcedDriftPct` (1 %) under an enforced preferred minimum without its
+penalty, and the end rule ends there too — without its half-state aim above it (the band is the margin; the aim
+above the band's edge put the same top-up into every plan read at 24 %); a quarter in a mode the battery delivers in pays the full penalty under the
+minimum at its start and at its end (`PlanEvaluation.DeliveryUnderFloor`) — otherwise the DP would run normal into the
+band and hold there, the band would be a lower minimum. Replayed (from hold and from normal): at 25 % and 24 % held,
+no top-up anywhere in the plan (before: one in every plan at 25 %); at 23 % a charge at once to 26 %; 27 % after a top-up: normal to the minimum,
+then held, as before — a fresh top-up is still spent down to the minimum. Only for an enforced minimum above the absolute one: the absolute minimum is the inverter's own
+and stays exact. The greedy fallback keeps its own rule (`HoldReleasePct`).
+

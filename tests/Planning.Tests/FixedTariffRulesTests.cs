@@ -178,15 +178,87 @@ public class FixedTariffRulesTests
         }
   }
 
+  // Live 2026-12-16 (fixed tariff, enforced 25 %): read at exactly 25 % every plan had a 1-% top-up (the end rule aims a
+  // quarter % above the minimum), which sooner or later landed in the current quarter: six 1–2.5-minute charges at 7 kW,
+  // each spent again in normal — 24–28 %. The drift band (DpOptions.EnforcedDriftPct, 1 %) lets a hold sit there.
+  [Theory]
+  [InlineData("2026-12-16_1915", 25, InverterModes.grid_only)]
+  [InlineData("2026-12-16_1915", 25, InverterModes.normal)]
+  [InlineData("2026-12-16_1915", 24, InverterModes.grid_only)]
+  [InlineData("2026-12-16_1915", 24, InverterModes.normal)]
+  [InlineData("2026-12-16_1630", 25, InverterModes.grid_only)]
+  [InlineData("2026-12-16_1630", 25, InverterModes.normal)]
+  [InlineData("2026-12-16_1630", 24, InverterModes.grid_only)]
+  [InlineData("2026-12-16_1630", 24, InverterModes.normal)]
+  public void Fixed_Enforced_HeldAtTheMinimumOrInTheBand_NoTopUpAnywhere_Dec16(string name, int socPct, InverterModes running)
+  {
+    var snap = Snap(name) with { CurrentMode = running, StartSocPercent = socPct };
+    Assert.True(snap.EnforcePreferredSoc);
+    var input = snap.ToInput();
+    if (socPct == 25)   // before: a top-up in every plan read at exactly the minimum
+      Assert.Contains(BatteryDpPlanner.Plan(input, new DpOptions(EnforcedDriftPct: 0)).Slots, s => s.Mode == InverterModes.force_charge);
+    var plan = BatteryDpPlanner.Plan(input);
+    Assert.DoesNotContain(plan.Slots, s => s.Mode == InverterModes.force_charge);
+    Assert.Equal(InverterModes.grid_only, plan.Slots[0].Mode);
+    Assert.Equal(0f, plan.Cost.FloorPenalty + plan.Cost.EndShortfall);
+  }
+
+  [Fact]
+  public void Fixed_Enforced_UnderTheBand_ChargedAtOnce_Dec16()
+  {
+    var snap = Snap("2026-12-16_1915") with { CurrentMode = InverterModes.grid_only };
+    var at23 = BatteryDpPlanner.Plan((snap with { StartSocPercent = 23 }).ToInput());
+    Assert.Equal(InverterModes.force_charge, at23.Slots[0].Mode);                           // under the band: at once
+    Assert.True(at23.Slots[0].TargetSocPct >= 25, $"{at23.Slots[0].TargetSocPct}");
+  }
+
+  [Fact]
+  public void Fixed_Enforced_NormalNeverRunsIntoTheDriftBand_Dec16()
+  {
+    // 12:45, 27 % after a top-up: normal down to the minimum, then held — never normal into the band.
+    var input = Live("2026-12-16_1245");
+    var plan = BatteryDpPlanner.Plan(input);
+    int floorWh = input.SocToWh(input.GetEffectiveMinSoC());
+    Assert.Equal(InverterModes.normal, plan.Slots[0].Mode);
+    for (int i = 0; i + 1 < plan.Slots.Count; i++)
+      if (PlanEvaluation.BandApplies(plan.Slots[i].Mode))
+        Assert.True(plan.Slots[i + 1].EnergyWh >= floorWh - 2, $"{plan.Slots[i].Time:HH:mm} {plan.Slots[i].Mode} → {plan.Slots[i + 1].EnergyWh} Wh");
+    Assert.Equal(0f, plan.Cost.FloorPenalty);
+  }
+
+  [Fact]
+  public void DriftBand_OnlyForHoldsAndCharges_OnlyUnderAnEnforcedMinimum()
+  {
+    var enforced = Live("2026-12-16_1915");
+    var o = new DpOptions();
+    Assert.Equal(25, enforced.GetEffectiveMinSoC());
+    Assert.Equal(0f, PlanEvaluation.Penalty(enforced, 24.5, o, InverterModes.grid_only, enforced.StartTime).Floor);
+    Assert.Equal(0f, PlanEvaluation.Penalty(enforced, 24.5, o, InverterModes.force_charge, enforced.StartTime).Floor);
+    Assert.Equal(0.5f, PlanEvaluation.Penalty(enforced, 24.5, o, InverterModes.normal, enforced.StartTime).Floor, 4);
+    Assert.Equal(1.5f, PlanEvaluation.Penalty(enforced, 23.5, o, InverterModes.grid_only, enforced.StartTime).Floor, 4);   // under the band: the whole 1.5 %
+    Assert.Equal(0.5f, PlanEvaluation.DeliveryUnderFloor(enforced, InverterModes.normal, 24.5, o), 4);
+    Assert.Equal(0f, PlanEvaluation.DeliveryUnderFloor(enforced, InverterModes.grid_only, 24.5, o));
+    Assert.Equal(0f, PlanEvaluation.EndShortfall(enforced, enforced.SocToWh(24) + 1, o));
+    Assert.True(PlanEvaluation.EndShortfall(enforced, enforced.SocToWh(23), o) > 0.9f);
+    // Not enforced (the absolute minimum is the inverter's own): no band, as before.
+    var absolute = (Snap("2026-12-16_1915") with { EnforcePreferredSoc = false }).ToInput();
+    int floor = absolute.GetEffectiveMinSoC();
+    Assert.True(PlanEvaluation.Penalty(absolute, floor - 0.5, o, InverterModes.grid_only, absolute.StartTime).Floor > 0.4f);
+    Assert.Equal(0f, PlanEvaluation.DeliveryUnderFloor(absolute, InverterModes.normal, floor - 0.5, o));
+  }
+
   [Fact]
   public void Fixed_ATieChargeTomorrowNight_EvenWithoutTheLimit_NotPulledToNow()
   {
     // The snapshot's own flip: looking over the whole horizon, the charge-now rule started tomorrow's 23:30 charge at once.
-    // One price throughout is no price block — the rule doesn't apply, however far it looks.
+    // One price throughout is no price block — the rule doesn't apply, however far it looks. Without the drift band (the
+    // tie charge was the end rule's quarter % above the minimum; with the band the plan has none at all — below).
     var input = Live("2026-11-17_1800");
-    var plan = BatteryDpPlanner.Plan(input, new DpOptions(ChargeNowWithinQuarters: 1000));
+    var plan = BatteryDpPlanner.Plan(input, new DpOptions(ChargeNowWithinQuarters: 1000, EnforcedDriftPct: 0));
     Assert.NotEqual(InverterModes.force_charge, plan.Slots[0].Mode);
-    Assert.Contains(BatteryDpPlanner.Plan(input).Slots, s => s.Mode == InverterModes.force_charge && s.Time >= input.StartTime.AddHours(24));
+    Assert.Contains(BatteryDpPlanner.Plan(input, new DpOptions(EnforcedDriftPct: 0)).Slots,
+      s => s.Mode == InverterModes.force_charge && s.Time >= input.StartTime.AddHours(24));
+    Assert.DoesNotContain(BatteryDpPlanner.Plan(input).Slots, s => s.Mode == InverterModes.force_charge);
   }
 
   [Theory]

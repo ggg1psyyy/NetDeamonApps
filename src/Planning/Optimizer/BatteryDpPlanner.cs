@@ -40,6 +40,8 @@ namespace NetDeamon.apps.PVControl.Optimizer;
 /// hold paid — the hold won again (charges have <see cref="ChargeStartEur"/>). 0 = off.</param>
 /// <param name="PruneEqualCharges">Skip the charge targets above the first one the quarter's limit caps (same flows, same
 /// cost — the lower target wins the tie anyway): the same plan, 3–5× fewer flows. False only to check that in a test.</param>
+/// <param name="EnforcedDriftPct">How far a hold or a charge may sit under an enforced preferred minimum without its
+/// penalty, % (<see cref="PlanEvaluation.DriftPct"/>). 0 = off.</param>
 public sealed record DpOptions(
   float BandPenaltyPerPctQuarter = 0.0005f,
   float FloorPenaltyPerPctQuarter = 1f,
@@ -51,7 +53,8 @@ public sealed record DpOptions(
   int ChargeNowWithinQuarters = 16,
   float ChargeStartEur = 0.01f,
   float DeviationEurPerKwh = 0.01f,
-  bool PruneEqualCharges = true);
+  bool PruneEqualCharges = true,
+  double EnforcedDriftPct = 1);
 
 /// <summary>A quarter of a DP plan.</summary>
 /// <param name="Time">Slot start.</param>
@@ -146,6 +149,22 @@ public static class PlanEvaluation
   /// <summary>Within this of the floor, % (about 1 Wh): at it, not under it (rounding to whole Wh).</summary>
   public const double FloorTolerancePct = 0.01;
 
+  /// <summary>
+  /// The drift band under an enforced preferred minimum (<see cref="DpOptions.EnforcedDriftPct"/>): a hold or a charge may
+  /// sit that far under it without its penalty — the battery drifts
+  /// there (~10 W standby in a hold) and the SoC is read in whole %. Without it, a battery read at exactly the minimum was
+  /// topped up by 1 % every time (the end rule aims a quarter % above it) and the top-up spent again in normal: live
+  /// 2026-12-16 (fixed tariff, enforced 25 %) six 1–2.5-minute charges at 7 kW in a day, 24–28 %. A quarter in a mode
+  /// the battery delivers in still pays the full penalty under the minimum, at its start and its end
+  /// (<see cref="DeliveryUnderFloor"/>): the band is for drift, never discharged into. Under an enforced preferred minimum
+  /// above the absolute one only, else 0 (the absolute minimum is the inverter's own; nothing changes there).
+  /// </summary>
+  /// <param name="input">Simulation input.</param>
+  /// <param name="floorPct">The floor judged, %.</param>
+  /// <param name="o">Options (<see cref="DpOptions.EnforcedDriftPct"/>).</param>
+  public static double DriftPct(SimulationInput input, int floorPct, DpOptions o) =>
+    input.EnforcePreferredSoc && floorPct > input.AbsoluteMinSocPercent ? o.EnforcedDriftPct : 0;
+
   /// <summary>Penalty of a quarter starting at a SoC, €.</summary>
   /// <param name="input">Simulation input (floors).</param>
   /// <param name="socPct">SoC at the slot start, % — exact (fractional), never whole %: the floor's energy lies between two
@@ -162,8 +181,26 @@ public static class PlanEvaluation
       ? (float)(preferred - socPct) * o.BandPenaltyPerPctQuarter : 0f;
     // The floor's energy rounds up to whole Wh (12 % of 11520 Wh = 1383) and the DP's energy step at it rounds down
     // (1382): a battery within that rounding is at the floor, not under it.
-    float under = socPct < floor - FloorTolerancePct ? (float)(floor - socPct) * o.FloorPenaltyPerPctQuarter : 0f;
+    double tolerance = FloorTolerancePct + (BandApplies(mode) ? 0 : DriftPct(input, floor, o));
+    float under = socPct < floor - tolerance ? (float)(floor - socPct) * o.FloorPenaltyPerPctQuarter : 0f;
     return (band, under);
+  }
+
+  /// <summary>
+  /// The floor's penalty for a quarter the battery delivers in (<see cref="BandApplies"/>) that ends under an enforced
+  /// preferred minimum, €: the drift band (<see cref="DpOptions.EnforcedDriftPct"/>) is free only for holds and charges — without
+  /// this, normal would run into it and hold there. 0 where there is no band. Counted in <see cref="PlanCost.FloorPenalty"/>:
+  /// a delivering quarter under the minimum pays at its start (<see cref="Penalty"/>) and at its end.
+  /// </summary>
+  /// <param name="input">Simulation input.</param>
+  /// <param name="mode">The quarter's mode.</param>
+  /// <param name="endSocPct">SoC at the quarter's end, % (exact).</param>
+  /// <param name="o">Options (the floor's rate).</param>
+  public static float DeliveryUnderFloor(SimulationInput input, InverterModes mode, double endSocPct, DpOptions o)
+  {
+    int floor = input.GetEffectiveMinSoC();
+    return DriftPct(input, floor, o) > 0 && BandApplies(mode) && endSocPct < floor - FloorTolerancePct
+      ? (float)(floor - endSocPct) * o.FloorPenaltyPerPctQuarter : 0f;
   }
 
   /// <summary>
@@ -195,7 +232,8 @@ public static class PlanEvaluation
     // normal stops there by itself, and the DP's aim half a step above it would cost a battery that ends exactly at
     // the floor ~13 ct.
     if (!input.EnforcePreferredSoc && preferred <= input.AbsoluteMinSocPercent) return 0;
-    return (float)Math.Max(0, preferred - Soc.FromWhExact(endEnergyWh, input.BatteryCapacityWh)) * o.FloorPenaltyPerPctQuarter;
+    // An enforced minimum: its drift band too (DpOptions.EnforcedDriftPct) — a hold at it, read at exactly the minimum, needs no top-up.
+    return (float)Math.Max(0, preferred - DriftPct(input, preferred, o) - Soc.FromWhExact(endEnergyWh, input.BatteryCapacityWh)) * o.FloorPenaltyPerPctQuarter;
   }
 
   /// <summary>Value of the energy in the battery at the end, €: above the hard floor, what it delivers (after the discharge
@@ -233,12 +271,15 @@ public static class PlanEvaluation
     int endEnergyWh, DpOptions o, Func<DateTime, int?>? energyAt = null)
   {
     float grid = 0, band = 0, floor = 0;
-    foreach (var s in slots)
+    var list = slots as IReadOnlyList<(DateTime Time, double SocPct, int ImportWh, int ExportWh, InverterModes Mode)> ?? slots.ToList();
+    double endSoc = Soc.FromWhExact(endEnergyWh, input.BatteryCapacityWh);
+    for (int i = 0; i < list.Count; i++)
     {
+      var s = list[i];
       grid += input.GridCostOf(s.Time, s.ImportWh, s.ExportWh);
       var (b, f) = Penalty(input, s.SocPct, o, s.Mode, s.Time);
       band += b;
-      floor += f;
+      floor += f + DeliveryUnderFloor(input, s.Mode, i + 1 < list.Count ? list[i + 1].SocPct : endSoc, o);
     }
     float topUp = 0;
     if (TopUpGoalOf(input, o) is { } goal
@@ -370,7 +411,10 @@ public static class BatteryDpPlanner
     // The end rule aimed half a state above the preferred minimum: the plan is followed with exact energies from the
     // nearest state's policy and drifts by up to half a step — aimed at exactly 20 % it ended at 19.9x % and paid the
     // rule's 1 €/% (live 2026-11-07: 5 of 119 quarters, 1.7–9.5 ct). PlanEvaluation judges at exactly the minimum.
-    int endMarginWh = (int)Math.Ceiling(whPerState / 2);
+    // Under an enforced minimum's drift band the band is the margin: the aim above its edge held a top-up in every plan
+    // read at exactly the edge (live 2026-12-16 at 25 %, without the band); a few Wh under it cost a few Wh's share of 1 €/%.
+    int endMarginWh = PlanEvaluation.DriftPct(input, input.PreferredMinSocAt(HorizonEnd(input).AddMinutes(-SlotMinutes)), o) > 0
+      ? 0 : (int)Math.Ceiling(whPerState / 2);
     // The top-up's target at its deadline's quarter (aimed half a state higher, like the end rule).
     var goal = PlanEvaluation.TopUpGoalOf(input, o);
     int goalSlot = goal is { } g0 ? (int)((g0.Deadline - start).TotalMinutes / SlotMinutes) : -1;
@@ -405,7 +449,9 @@ public static class BatteryDpPlanner
       {
         int wh = WhOf(s);
         int pct = input.WhToSoc(wh);   // whole %: only to skip charge targets at or below it (penalties: the exact SoC)
-        var (band, floor) = PlanEvaluation.Penalty(input, Soc.FromWhExact(wh, input.BatteryCapacityWh), o, InverterModes.normal, times[i]);
+        double socExact = Soc.FromWhExact(wh, input.BatteryCapacityWh);
+        var (band, floor) = PlanEvaluation.Penalty(input, socExact, o, InverterModes.normal, times[i]);
+        float floorHeld = PlanEvaluation.Penalty(input, socExact, o, InverterModes.grid_only, times[i]).Floor;   // the drift band
         bestRestOf[0] = bestRestOf[1] = float.MaxValue;
         bestActionOf[0] = bestActionOf[1] = actions[0];
         var normalFlows = Flows(input, actions[0], pv, totalLoad, wh, fractions[i]);
@@ -433,7 +479,9 @@ public static class BatteryDpPlanner
           if (a.Mode == InverterModes.grid_only && !held && !holdHere) continue;
           int next = input.NextEnergyWh(wh, ch, dis);
           float rest = input.GridCostOf(times[i], imp, exp) + DeviationEur(o, ch, dis, normalFlows)
-            + (PlanEvaluation.BandApplies(a.Mode) ? band : 0) + floor + ValueAt(value[i + 1][LayerAfter(a)], next);
+            + (PlanEvaluation.BandApplies(a.Mode) ? band + floor : floorHeld)
+            + PlanEvaluation.DeliveryUnderFloor(input, a.Mode, Soc.FromWhExact(next, input.BatteryCapacityWh), o)
+            + ValueAt(value[i + 1][LayerAfter(a)], next);
           for (int c = 0; c < layers; c++)
           {
             float total = rest + StartCost(a, c);
@@ -572,8 +620,9 @@ public static class BatteryDpPlanner
     {
       var (ch, dis, imp, exp) = Flows(input, a, pv, totalLoad, energy, fraction);
       var (band, floor) = PlanEvaluation.Penalty(input, Soc.FromWhExact(energy, input.BatteryCapacityWh), o, a.Mode, time);
+      int next = input.NextEnergyWh(energy, ch, dis);
       return input.GridCostOf(time, imp, exp) + DeviationEur(o, ch, dis, normalFlows) + band + floor
-        + restValue(a, input.NextEnergyWh(energy, ch, dis));
+        + PlanEvaluation.DeliveryUnderFloor(input, a.Mode, Soc.FromWhExact(next, input.BatteryCapacityWh), o) + restValue(a, next);
     }
     return Rest(keep) <= Rest(planned) + o.KeepModeEur ? keep : planned;
   }
