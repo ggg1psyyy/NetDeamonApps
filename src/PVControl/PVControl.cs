@@ -877,6 +877,10 @@ namespace NetDeamon.apps.PVControl
     private ImportCap.QuarterImport _quarterImport => _quarterImportField ??= new(PVCC_Config.TotalImportEnergyEntities.Count);
     private readonly ImportCap.MonthPeakTracker _monthPeak = new();
     private ImportCap.GuardDecision _importCap;
+    /// <summary>The battery's shave setpoint for a direct command, W (<see cref="ImportCap.ImportCapGuard.NextShaveW"/>).</summary>
+    private int _shaveW;
+    /// <summary>The import limit for the inverter's loops, W (<see cref="ImportCap.ImportCapGuard.NextImportLimitW"/>); null = none yet.</summary>
+    private int? _importLimitW;
     private double? _chargeLimitA;
     /// <summary>The quarter of the last raise of the charge limit: one raise per quarter needs no headroom (<see cref="ImportCap.ImportCapGuard.NextLimit"/>).</summary>
     private DateTime _chargeRaisedQuarter;
@@ -956,11 +960,35 @@ namespace NetDeamon.apps.PVControl
       double pathW = bulk ? maxA * voltage : Math.Min(maxA * voltage, vppW);
       _chargeThrottled = gridCharging && limitA * voltage < pathW;
       var command = InverterCommand.Next(_inverterCommand, mode, _chargeThrottled ? limitA : maxA, bulk, voltage, _restoredCommandSeq,
-        state.BatteryChargeEnable, state.ExportAllowed);
+        state.BatteryChargeEnable, state.ExportAllowed, _shaveW);
       if (command != _inverterCommand)
         _inverterCommandIssued = now;
       _inverterCommand = command;
       return command;
+    }
+
+    /// <summary>The floor PVControl sends with the mode, %: the hard floor (the preferred minimum when enforced).</summary>
+    private int ModeFloorPct => _house.Battery.EnforcePreferredSoC ? _house.Battery.PreferredMinimalSoC : _house.Battery.AbsoluteMinimalSoC;
+
+    /// <summary>
+    /// The battery's part of the import cap: the shave setpoint a direct command discharges and the import limit the loops
+    /// shave above — only what the quarter's mean needs, never below the mode's floor, and only with
+    /// <see cref="PVConfig.ImportCapBatteryShave"/>. The EV is still paused first; the battery covers what can't be
+    /// paused and bridges until a pause goes through.
+    /// </summary>
+    /// <param name="now">Current time.</param>
+    private void UpdateShave(DateTime now)
+    {
+      int capW = PVCC_Config.MaxGridImportW;
+      bool allowed = capW > 0 && PVCC_Config.ImportCapBatteryShave && !_house.Battery.IsSoCUnavailable(now)
+        && ImportCap.ImportCapGuard.ShaveAboveFloor(_house.Battery.BatterySoc, ModeFloorPct, _shaveW > 0);
+      int shaveW = ImportCap.ImportCapGuard.NextShaveW(_shaveW, _importCap.ShaveNeedW, allowed);
+      if ((shaveW > 0) != (_shaveW > 0))
+        PVCC_Logger.LogInformation(shaveW > 0 ? "Import cap: the battery shaves {W} W ({Limit} W allowed for the rest of the quarter)"
+          : "Import cap: battery shaving ended ({W} W, {Limit} W allowed)", shaveW > 0 ? shaveW : _shaveW, _importCap.ShaveLimitW);
+      _shaveW = shaveW;
+      _importLimitW = capW <= 0 ? ImportCap.ImportCapGuard.MaxShaveLimitW
+        : ImportCap.ImportCapGuard.NextImportLimitW(_importLimitW, _importCap.ShaveLimitW, capW, allowed);
     }
 
     /// <summary>The command attributes of sensor.pv_control_mode (no side effects: <see cref="UpdateInverterCommand"/> first).</summary>
@@ -986,11 +1014,15 @@ namespace NetDeamon.apps.PVControl
       ["off_grid_since"] = _offGrid.OffGridSince?.ToISO8601(),
       ["off_grid_pause"] = _offGrid.Reason,
       ["headroom_w"] = _importCap.HeadroomW,
+      // the battery's shaving: in a direct command's power (shave_w), the loops' import limit (HA writes it on change)
+      ["shave_w"] = command.ShaveW,
+      ["shave_need_w"] = _shaveW,
+      ["import_limit_w"] = _importLimitW ?? (PVCC_Config.MaxGridImportW > 0 ? PVCC_Config.MaxGridImportW : ImportCap.ImportCapGuard.MaxShaveLimitW),
       ["voltage_v"] = PVCC_Config.BatteryVoltageV,
       ["battery_current_a"] = command.CurrentA,
       ["max_current_a"] = PVCC_Config.MaxBatteryChargePower,
       // the hard floor (the preferred minimum when enforced): the feedin_priority loop (HA) discharges down to it
-      ["min_soc_pct"] = _house.Battery.EnforcePreferredSoC ? _house.Battery.PreferredMinimalSoC : _house.Battery.AbsoluteMinimalSoC,
+      ["min_soc_pct"] = ModeFloorPct,
     };
 
     /// <summary>The grid charge the plan runs now or next (<see cref="InverterCommand.NextCharge"/>) — the one lookup
@@ -1045,7 +1077,9 @@ namespace NetDeamon.apps.PVControl
       _inverterCommand = InverterCommand.FromPublished(_modeEntity.State,
         _modeEntity.TryGetJsonAttribute("battery_power_w", out var p) && p.TryGetInt32(out int powerW) ? powerW : null,
         _modeEntity.TryGetJsonAttribute("bulk", out var b) && b.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False ? b.GetBoolean() : null,
-        value, PVCC_Config.BatteryVoltageV);
+        value, PVCC_Config.BatteryVoltageV,
+        _modeEntity.TryGetJsonAttribute("shave_w", out var sv) && sv.TryGetInt32(out int shave) ? shave : 0);
+      _shaveW = _inverterCommand?.ShaveW ?? 0;   // a running shave goes on with its version
       // The current as published (not re-derived from the power at today's voltage), and as the charge limit of a
       // running grid charge: the first cycle after a restart mustn't raise a limit the cap had lowered.
       if (_inverterCommand is { } restored && _modeEntity.TryGetJsonAttribute("battery_current_a", out var a) && a.TryGetDouble(out double currentA))
@@ -1245,6 +1279,7 @@ namespace NetDeamon.apps.PVControl
             MaxChargeA: maxA,
             VoltageV: PVCC_Config.BatteryVoltageV,
             ReactionSeconds: PVCC_Config.ImportCapReactionSeconds));
+      UpdateShave(now);
 
       if (now - _importSensorsPublished < TimeSpan.FromMinutes(1))
         return;

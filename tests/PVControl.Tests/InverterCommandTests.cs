@@ -167,5 +167,47 @@ public class InverterCommandTests
     Assert.Equal((false, false), (noExport.ChargeEnabled, noExport.ExportAllowed));
     Assert.Equal(noExport, InverterCommand.Next(noExport, InverterModes.normal, 30, false, 230, chargeEnabled: false, exportAllowed: false));
   }
-}
 
+  [Fact]
+  public void Next_Shave_ADirectChargeOrHoldDischarges_ItsOwnVersion()
+  {
+    var hold = InverterCommand.Next(null, InverterModes.force_charge_grid_only, 0, false, 230);
+    var shave = InverterCommand.Next(hold, InverterModes.force_charge_grid_only, 0, false, 230, shaveW: 1500);
+    Assert.Equal((-1500, 1500, 2), (shave.BatteryPowerW, shave.ShaveW, shave.Seq));
+    Assert.Equal(shave, InverterCommand.Next(shave, InverterModes.force_charge_grid_only, 0, false, 230, shaveW: 1500));
+    Assert.Equal(3, InverterCommand.Next(shave, InverterModes.force_charge_grid_only, 0, false, 230, shaveW: 1200).Seq);
+    var gridOnlyNoExport = InverterCommand.Next(null, InverterModes.grid_only, 30, false, 230, exportAllowed: false, shaveW: 800);
+    Assert.Equal(-800, gridOnlyNoExport.BatteryPowerW);
+  }
+
+  [Fact]
+  public void Next_Shave_ReplacesAChargeStillAtFullCurrent()
+  {
+    // The EV paused but still drawing: the guard's room leaves the charge at 30 A — the shave must not be netted against it.
+    var c = InverterCommand.Next(null, InverterModes.force_charge, 30, false, 230, shaveW: 1300);
+    Assert.Equal((-1300, 0.0), (c.BatteryPowerW, c.CurrentA));
+    var back = InverterCommand.Next(c, InverterModes.force_charge, 30, false, 230);
+    Assert.Equal((6900, 30.0, 2), (back.BatteryPowerW, back.CurrentA, back.Seq));
+  }
+
+  [Theory]
+  [InlineData(InverterModes.grid_only, false, true)]      // the loop: the inverter shaves above the import limit itself
+  [InlineData(InverterModes.force_charge, true, true)]    // bulk: Manual Mode, leaving it is an EEPROM write
+  [InlineData(InverterModes.force_discharge, false, true)]
+  [InlineData(InverterModes.normal, false, true)]         // Self Use covers the house from the battery anyway
+  public void Next_Shave_NotForTheLoopsBulkDischargeOrNormal(InverterModes mode, bool bulk, bool exportAllowed)
+  {
+    var plain = InverterCommand.Next(null, mode, 30, bulk, 230, exportAllowed: exportAllowed);
+    var asked = InverterCommand.Next(null, mode, 30, bulk, 230, exportAllowed: exportAllowed, shaveW: 1500);
+    Assert.Equal((plain.BatteryPowerW, 0), (asked.BatteryPowerW, asked.ShaveW));
+  }
+
+  [Fact]
+  public void FromPublished_AShave_KeepsItAndTheCurrent()
+  {
+    var c = InverterCommand.FromPublished("force_charge_grid_only", -1500, false, 7, 230, shaveW: 1500);
+    Assert.Equal((0.0, 1500), (c!.Value.CurrentA, c.Value.ShaveW));
+    var next = InverterCommand.Next(c, InverterModes.force_charge_grid_only, 0, false, 230, shaveW: 1500);
+    Assert.Equal(7, next.Seq);   // unchanged over a restart
+  }
+}

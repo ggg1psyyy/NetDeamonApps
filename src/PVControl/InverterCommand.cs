@@ -17,8 +17,10 @@ namespace NetDeamon.apps.PVControl;
 /// <param name="CurrentA">Battery current the power was made from, A (0 when the battery is held or on its own).</param>
 /// <param name="ChargeEnabled">The battery may charge from PV (normal mode; off: feed-in instead, room for later).</param>
 /// <param name="ExportAllowed">PV may be exported (off at a negative export price: PV into the battery, then curtailed).</param>
+/// <param name="ShaveW">Battery discharge the import cap asks of a direct (fixed-power) command, W, already in
+/// <see cref="BatteryPowerW"/> (<see cref="ShavesDirect"/>); 0 otherwise.</param>
 public readonly record struct InverterCommand(InverterModes Mode, int BatteryPowerW, bool Bulk, int Seq, double CurrentA = 0,
-  bool ChargeEnabled = true, bool ExportAllowed = true)
+  bool ChargeEnabled = true, bool ExportAllowed = true, int ShaveW = 0)
 {
   /// <summary>Currents closer than this are the same command, A (the cap's limit moves in whole amps).</summary>
   public const double SameCurrentA = 0.5;
@@ -37,16 +39,36 @@ public readonly record struct InverterCommand(InverterModes Mode, int BatteryPow
   /// <param name="restoredSeq">Last version before a restart (continues counting from it).</param>
   /// <param name="chargeEnabled">The battery may charge from PV.</param>
   /// <param name="exportAllowed">PV may be exported.</param>
+  /// <param name="shaveW">Battery discharge the import cap asks for, W (<see cref="ImportCap.ImportCapGuard.NextShaveW"/>); only a
+  /// direct command carries it (<see cref="ShavesDirect"/>) instead of its charge — the loops shave by the import limit themselves.</param>
   /// <returns>The command.</returns>
   public static InverterCommand Next(InverterCommand? previous, InverterModes mode, double currentA, bool bulk, int voltageV, int restoredSeq = 0,
-    bool chargeEnabled = true, bool exportAllowed = true)
+    bool chargeEnabled = true, bool exportAllowed = true, int shaveW = 0)
   {
     int powerW = PowerFor(mode, currentA, voltageV);
     if (powerW == 0) currentA = 0;
+    if (!ShavesDirect(mode, bulk, exportAllowed)) shaveW = 0;
+    // A shave replaces the charge: while the EV's pause goes through, the guard's room no longer counts it and a charge
+    // could still run at full current (live 2026-12-09 11:34: 30 A with the EV paused).
+    if (shaveW > 0) (powerW, currentA) = (-shaveW, 0);
     if (previous is { } p && p.Mode == mode && p.Bulk == bulk && Math.Abs(p.CurrentA - currentA) < SameCurrentA
-        && p.ChargeEnabled == chargeEnabled && p.ExportAllowed == exportAllowed) return p;
-    return new InverterCommand(mode, powerW, bulk, (previous?.Seq ?? restoredSeq) + 1, currentA, chargeEnabled, exportAllowed);
+        && p.ChargeEnabled == chargeEnabled && p.ExportAllowed == exportAllowed && p.ShaveW == shaveW) return p;
+    return new InverterCommand(mode, powerW, bulk, (previous?.Seq ?? restoredSeq) + 1, currentA, chargeEnabled, exportAllowed, shaveW);
   }
+
+  /// <summary>
+  /// The command runs at a fixed battery power (VPP mode 8 direct, the same mapping as HA's ApplyMode) that PVControl turns
+  /// into a discharge when the import cap needs the battery: a grid charge (not bulk) and grid_only without export. Not
+  /// bulk (Manual Mode — leaving it is an EEPROM write), not force_discharge (discharging anyway), not the loops (grid_only
+  /// with export, normal/feedin_priority with a flag off: the inverter shaves above the import limit itself) and not
+  /// normal (Self Use covers the house from the battery anyway).
+  /// </summary>
+  /// <param name="mode">Inverter mode.</param>
+  /// <param name="bulk">Bulk charge.</param>
+  /// <param name="exportAllowed">PV may be exported.</param>
+  public static bool ShavesDirect(InverterModes mode, bool bulk, bool exportAllowed) =>
+    mode is InverterModes.force_charge_grid_only || (mode == InverterModes.force_charge && !bulk)
+    || (mode == InverterModes.grid_only && !exportAllowed);
 
   /// <summary>The command as published before a restart (the sensor's state and attributes), so an unchanged
   /// command keeps its version instead of a new one per restart.</summary>
@@ -55,10 +77,11 @@ public readonly record struct InverterCommand(InverterModes Mode, int BatteryPow
   /// <param name="bulk">Attribute bulk.</param>
   /// <param name="seq">Attribute seq.</param>
   /// <param name="voltageV">Battery voltage now, V (the current behind the power).</param>
+  /// <param name="shaveW">Attribute shave_w (in the power; not part of the current); 0 = none.</param>
   /// <returns>The command; null if anything is missing or unparsable.</returns>
-  public static InverterCommand? FromPublished(string? mode, int? batteryPowerW, bool? bulk, int? seq, int voltageV) =>
+  public static InverterCommand? FromPublished(string? mode, int? batteryPowerW, bool? bulk, int? seq, int voltageV, int shaveW = 0) =>
     Enum.TryParse(mode, out InverterModes m) && batteryPowerW is { } p && bulk is { } b && seq is { } s
-      ? new InverterCommand(m, p, b, s, voltageV > 0 ? Math.Abs(p) / (double)voltageV : 0)
+      ? new InverterCommand(m, p, b, s, voltageV > 0 ? Math.Abs(p + shaveW) / (double)voltageV : 0, ShaveW: shaveW)
       : null;
 
   /// <summary>

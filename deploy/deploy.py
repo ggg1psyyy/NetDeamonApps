@@ -19,7 +19,8 @@ KEEP = ['appsettings*.json', '*.db', '*.db-shm', '*.db-wal', '*.db.bak*', 'held_
 YAML_BACKUPS = 10
 # PVControl's automations in automations.yaml, by id: replaced, or appended when missing.
 AUTOMATIONS = {'1726401911432': 'Mode.yaml', '1792585055022': 'Health.yaml',
-               '1793042000001': 'InverterSync.yaml', '1793042000002': 'PriceFetch.yaml'}
+               '1793042000001': 'InverterSync.yaml', '1793042000002': 'PriceFetch.yaml',
+               '1793042000003': 'ImportLimit.yaml'}
 # Retired PVControl automations, removed by id: "charging off" (0 A) and "no export" (export limit) wrote EEPROM; the
 # apply script runs both as the integration's mode-8 loops now.
 RETIRED = {'1746880755128': 'PV Control - Battery Settings', '1790496917953': 'PV Control - Export Settings'}

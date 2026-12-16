@@ -1933,3 +1933,32 @@ resume still needs room for its usual power plus the margin, so it doesn't flap,
 through a pause). A starting load reserves its usual power less its live reading (`StartingReserveW`): the house load
 shows the ramp at once, the load's 2-min average only later, and the whole usual power on top would count it twice.
 
+### The battery as the import cap's safety net (2026-12-16)
+
+The cap held by throttling a grid charge, pausing the EV and holding warm-water starts — nothing covered a load PVControl
+can't switch (the carport socket switched on by hand: the wall box at 16 A draws ~11 kW, more than the cap alone), house
+spikes, or the minute an EV pause takes to go through. The solax-modbus loops already ended every loop mode with "import
+shaving" above `remotecontrol_import_limit` (read on every poll; ApplyMode set it to the cap), so the battery helped in
+grid_only — but against the cap at every instant, discharging for every spike although only the quarter's mean is billed,
+and not at all in the direct commands (a non-bulk grid charge, grid_only without export).
+
+Now the guard computes, beside its cap-clamped `AllowedW` (the charge limit and the pause stay on it), the unused budget
+spread over the time left after the battery's short reaction (`ShaveLimitW`, 30 s: a cycle plus HA's apply, against
+90 s for the EV) — above the cap while the quarter stayed under it — and what the grid's net demand without the battery
+(house load − PV) exceeds it (`ShaveNeedW`). The house load, not the loads' own 2-min averages, so a paused EV that
+still draws is bridged until it stops. The loops get the spread budget as their import limit (a separate automation:
+through the command's `seq` every 15-s change would re-apply the whole mode-8 block and flip the in-sync sensor); a
+direct command carries the discharge in its power (`InverterCommand.ShaveW`, part of its identity, 100-W steps, lowered
+only by 300 W). The EV is still paused first — feeding the car from the battery would lose twice (battery → car) and
+could empty the battery within an hour at 11 kW; the user chose "battery only for what can't be paused".
+
+Wear: only what the mean needs is discharged (1 kW over the budget for a whole quarter is 0.25 kWh — small next to a
+daily cycle); the cost is conversion loss and evening energy the plan had counted on, which the next plan run sees.
+The floor is the mode's own (`min_soc_pct`), starting only 2 % above it (the usual winter state, 21 % at a 20 % floor,
+would otherwise start and stop with each percent — there the net does nothing). A direct discharge replaces the charge (the guard's room
+leaves a charge running while an EV pause goes through: netting the two would still charge) and runs 180 s (not the
+1200 s run time) so it ends within 3 min if PVControl stops; the loops' limit falls back to the cap when PVControl's
+last cycle is older than 2 min. Not covered: a bulk charge (leaving Manual Mode is an EEPROM write; its charge is
+throttled to 0 A first, then the EV paused) and `force_discharge`. With the cap off, the loops' limit is the number's
+30 kW (it was `cap_kw` × 1000 = 0, which would have shaved every import).
+

@@ -367,6 +367,72 @@ public class ImportCapTests
     Assert.False(ImportCapGuard.IsStartingUp(now, null, false));   // not running
   }
 
+  // ── Battery shaving ───────────────────────────────────────────────────────────────────
+
+  [Fact]
+  public void Shave_QuietQuarterSoFar_ASpikeAboveTheCapCostsNoBatteryEnergy()
+  {
+    // 10 min at 2 kW, then 12 kW: the unused budget spread over the 4.5 min left allows ~26 kW — nothing to shave.
+    var d = ImportCapGuard.Decide(Live(600, 2000 * 600 / 3600.0, 12000, 12000, evW: 0, evOn: false, pvW: 0));
+    Assert.True(d.ShaveLimitW > 20000, $"{d.ShaveLimitW}");
+    Assert.Equal(0, d.ShaveNeedW);
+    Assert.True(d.AllowedW <= 9800);   // the charge limit and the pause still see the cap
+  }
+
+  [Fact]
+  public void Shave_QuarterOverBudget_TheBatteryTakesWhatTheMeanNeeds()
+  {
+    // 2 kWh after 10 min (12 kW): 2450 − 2000 − 100 (30 s at 12 kW) Wh over 270 s → 4667 W; 12 kW house → 7333 W.
+    var d = ImportCapGuard.Decide(Live(600, 2000, 12000, 12000, evW: 0, evOn: false, pvW: 0));
+    Assert.Equal(4666, d.ShaveLimitW);
+    Assert.Equal(12000 - 4666, d.ShaveNeedW);
+  }
+
+  [Fact]
+  public void Shave_APausedEvStillDrawing_IsBridgedByTheBattery()
+  {
+    // At the cap after 5 min, the EV paused but still drawing 9 kW until its stop goes through (the automation's minute):
+    // the battery covers what's above the spread budget meanwhile.
+    var d = ImportCapGuard.Decide(Live(300, 9800 * 300 / 3600.0, 11000, 11000, evW: 9000, evPaused: true, pvW: 0, nominalW: 9000));
+    Assert.True(d.PauseExtraLoads);
+    Assert.InRange(d.ShaveNeedW, 1200, 1300);   // 11 kW − (2450 − 817 − 92 Wh over 570 s = 9.74 kW)
+  }
+
+  [Fact]
+  public void Shave_TheLastSeconds_TheNextQuarterStartsWithTheCap()
+  {
+    var d = ImportCapGuard.Decide(Live(885, 2400, 11000, 11000, evW: 0, evOn: false, pvW: 0));
+    Assert.Equal(9800, d.ShaveLimitW);
+    Assert.Equal(1200, d.ShaveNeedW);
+  }
+
+  [Theory]
+  [InlineData(0, 1234, true, 1300)]     // up at once, rounded up to 100 W
+  [InlineData(1300, 1500, true, 1500)]
+  [InlineData(1500, 1300, true, 1500)]  // 200 W less: kept (each change is a block write)
+  [InlineData(1500, 1150, true, 1200)]  // 300 W less: lowered
+  [InlineData(1500, 0, true, 0)]        // not needed any more
+  [InlineData(1500, 2000, false, 0)]    // not allowed (at the floor, off)
+  public void NextShaveW_RaisedAtOnce_LoweredInSteps(int previous, int need, bool allowed, int expected) =>
+    Assert.Equal(expected, ImportCapGuard.NextShaveW(previous, need, allowed));
+
+  [Theory]
+  [InlineData(21, 20, false, false)]   // the usual winter state: 1 % above the floor doesn't start
+  [InlineData(22, 20, false, true)]
+  [InlineData(21, 20, true, true)]     // a running shave goes on down to the floor
+  [InlineData(20, 20, true, false)]
+  public void ShaveAboveFloor_StartsTwoPercentAbove(int soc, int floor, bool shaving, bool expected) =>
+    Assert.Equal(expected, ImportCapGuard.ShaveAboveFloor(soc, floor, shaving));
+
+  [Theory]
+  [InlineData(null, 26137, 9900, true, 26100)]   // rounded down to 100 W
+  [InlineData(26100, 26250, 9900, true, 26100)]  // < 200 W change: kept
+  [InlineData(26100, 25800, 9900, true, 25800)]
+  [InlineData(null, 45000, 9900, true, 30000)]   // the number's range
+  [InlineData(5000, 4000, 9900, false, 9900)]    // shaving not allowed: the cap, as the loops always had
+  public void NextImportLimitW_Steps(int? previous, int shaveLimit, int cap, bool shaving, int expected) =>
+    Assert.Equal(expected, ImportCapGuard.NextImportLimitW(previous, shaveLimit, cap, shaving));
+
   // Every change is an EEPROM write on the inverter (live 2026-10-26 05:37–06:06 ~40 changes in 0.1-A
   // steps). Lowered at once, by whole amps, as far as the room needs; raised only with twice the headroom.
   [Theory]
@@ -621,5 +687,31 @@ public class HaFilesTests
     }
     Assert.Matches(price, @"{{ states(""sensor.pv_control_current_import_price_brutto"") | float(0) | round(3) }}");   // the old line
     Assert.Matches(price, "{{ states('sensor.pv_control_current_market_price') | float(0) }}");
+  }
+
+  [Fact]
+  public void BatteryShaving_TheLimitAutomation_TheShortRunTime_AndTheLoopLimit()
+  {
+    var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+    while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA")))
+      dir = dir.Parent;
+    Assert.NotNull(dir);
+    string Read(params string[] p) => System.IO.File.ReadAllText(System.IO.Path.Combine(new[] { dir!.FullName }.Concat(p).ToArray()));
+    var (limit, apply, sync, deploy) = (Read("src", "PVControl", "HA", "ImportLimit.yaml"), Read("src", "PVControl", "HA", "ApplyMode.yaml"),
+      Read("src", "PVControl", "HA", "InverterSync.yaml"), Read("deploy", "deploy.py"));
+    // the automation is deployed, writes the loops' limit from import_limit_w, only while a loop runs, the cap when PV Control is stale
+    Assert.Contains("'1793042000003': 'ImportLimit.yaml'", deploy);
+    Assert.Contains("attribute: import_limit_w", limit);
+    Assert.Contains("entity_id: number.solax_remotecontrol_import_limit", limit);
+    Assert.Contains("not is_state('select.solax_remotecontrol_power_control_mode', 'Disabled')", limit);
+    Assert.Contains("if cycle_age_s < 120 else cap_w", limit);
+    // ApplyMode starts a loop with the same limit
+    Assert.Contains("state_attr('sensor.pv_control_mode', 'import_limit_w')", apply);
+    // a direct discharge for the cap runs 180 s, refreshed after 60 s: it ends within 3 min if PV Control stops
+    Assert.Contains("duration_s: \"{{ 180 if shaving else 1200 }}\"", sync);
+    Assert.Contains("{{ c if c > 0 else 30000 }}", limit);   // never 0 (that would shave every import)
+    Assert.Contains("applied_age_s > (60 if shaving else 600)", sync);
+    Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(sync, "action: script.pv_control_apply_mode").Count);
+    Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(sync, "duration_s: \"\\{\\{ duration_s }}\"").Count);
   }
 }

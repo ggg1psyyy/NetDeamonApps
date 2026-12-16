@@ -32,8 +32,13 @@ public readonly record struct GuardInput(
 /// <param name="Reason">Explanation for the sensor.</param>
 /// <param name="RoomA">Battery charge current the cap leaves, A — not clamped to the hardware maximum, so a raise can
 /// see how much headroom there is (<see cref="ImportCapGuard.NextLimit"/>).</param>
+/// <param name="ShaveLimitW">Mean import the rest of the quarter may still have, W, for the battery's shaving: the unused
+/// budget spread over the time left after the battery's short reaction — above the cap while the quarter so far stayed
+/// under it, so a short spike costs no battery energy (<see cref="AllowedW"/> stays the cap at most).</param>
+/// <param name="ShaveNeedW">Battery discharge that keeps the quarter at <see cref="ShaveLimitW"/>, W: the grid's net demand
+/// without the battery (house load less PV — an extra load still drawing while its pause goes through included) above it.</param>
 public readonly record struct GuardDecision(double ChargeLimitA, bool PauseExtraLoads, int HeadroomW, int AllowedW, double ProjectedKw, string Reason,
-  double RoomA = double.MaxValue);
+  double RoomA = double.MaxValue, int ShaveLimitW = int.MaxValue, int ShaveNeedW = 0);
 
 /// <summary>
 /// Keeps the mean grid import of every 15-min block under the cap: throttles the battery's grid
@@ -75,6 +80,20 @@ public static class ImportCapGuard
   /// <param name="liveW">Its reading now, W.</param>
   public static int StartingReserveW(int usualW, int liveW) => Math.Max(0, usualW - Math.Max(0, liveW));
 
+  /// <summary>How long a battery setpoint takes to act, s: one 15-s cycle plus HA's apply (the loop path's limit acts
+  /// within the integration's next poll). Much shorter than <see cref="GuardInput.ReactionSeconds"/>, which covers the EV.</summary>
+  public const int ShaveReactionSeconds = 30;
+
+  /// <summary>Highest import limit handed to the inverter, W (its number's range; early in a quiet quarter the spread
+  /// budget is far above anything the house draws).</summary>
+  public const int MaxShaveLimitW = 30_000;
+
+  /// <summary>A shave setpoint is only lowered by at least this, W (each change of a direct command is a block write).</summary>
+  public const int ShaveLowerStepW = 300;
+
+  /// <summary>The import limit handed to the inverter changes by at least this, W.</summary>
+  public const int ImportLimitStepW = 200;
+
   /// <summary>Remaining time after the reaction below which a change only matters for the next quarter, s.</summary>
   public const double MinEffectSeconds = 30;
 
@@ -112,11 +131,58 @@ public static class ImportCapGuard
     double limitA = Math.Min(roomA, g.MaxChargeA);
 
     int headroom = (int)(Math.Min(allowedW, g.CapW) - baseW - (pause ? 0 : extraW));
+
+    // The battery's shaving works on the unused budget, not the cap: it reacts within a cycle, so only what the quarter's
+    // mean really needs is discharged. At the end of the quarter the next one starts with the full cap.
+    double shaveReaction = Math.Min(ShaveReactionSeconds, remaining);
+    double shaveEffective = remaining - shaveReaction;
+    double shaveBudgetWh = Energy.Wh(g.CapW, TimeSpan.FromMinutes(TimeRange.SlotMinutes)) - imported - Energy.Wh(g.GridImportW, TimeSpan.FromSeconds(shaveReaction));
+    int shaveLimitW = shaveEffective >= MinEffectSeconds
+      ? (int)Math.Clamp(shaveBudgetWh * 3600 / shaveEffective, 0, MaxShaveLimitW)
+      : g.CapW;
+    int shaveNeedW = Math.Max(0, g.HouseLoadW - g.PvW - shaveLimitW);
     string reason = pause ? $"extra loads paused: {allowedW / 1000:F1} kW allowed, house {baseW / 1000.0:F1} kW"
       : limitA < g.MaxChargeA ? $"charge limited to {limitA:F1} A: {allowedW / 1000:F1} kW allowed for the rest of the quarter"
       : "no limit needed";
     if (g.ImportedWh is not null && !plausible) reason += $" (counter implausible: {g.ImportedWh / 1000:F1} kWh, estimated)";
-    return new GuardDecision(limitA, pause, headroom, (int)allowedW, Math.Round(projectedKw, 2), reason, roomA);
+    return new GuardDecision(limitA, pause, headroom, (int)allowedW, Math.Round(projectedKw, 2), reason, roomA, shaveLimitW, shaveNeedW);
+  }
+
+  /// <summary>
+  /// The battery's shave setpoint, W, in 100-W steps: raised at once to what's needed (the cap wins), lowered only by
+  /// <see cref="ShaveLowerStepW"/> or to 0 — every change of a direct command rewrites the inverter's mode-8 block.
+  /// </summary>
+  /// <param name="previousW">Setpoint of the last cycle, W.</param>
+  /// <param name="needW">What the quarter needs now (<see cref="GuardDecision.ShaveNeedW"/>), W.</param>
+  /// <param name="allowed">Shaving allowed (enabled, the SoC above the floor).</param>
+  public static int NextShaveW(int previousW, int needW, bool allowed)
+  {
+    if (!allowed || needW <= 0) return 0;
+    int target = (needW + 99) / 100 * 100;
+    return target > previousW || target <= previousW - ShaveLowerStepW ? target : previousW;
+  }
+
+  /// <summary>
+  /// The battery may shave: the SoC above the mode's floor — starting only 2 % above it, so a battery at the floor doesn't
+  /// start and stop with every percent (live winter state: 21 % at a 20 % floor).
+  /// </summary>
+  /// <param name="socPct">SoC now, %.</param>
+  /// <param name="floorPct">The floor PVControl sends with the mode (min_soc_pct), %.</param>
+  /// <param name="shaving">It shaves already.</param>
+  public static bool ShaveAboveFloor(double socPct, double floorPct, bool shaving) => socPct > floorPct + (shaving ? 0 : 1);
+
+  /// <summary>
+  /// The import limit handed to the inverter's loops (they discharge the battery above it), W, rounded down to 100 W; a
+  /// change of less than <see cref="ImportLimitStepW"/> keeps the last one. Without shaving: the cap, as the loop always had.
+  /// </summary>
+  /// <param name="previousW">Limit published last; null = none yet.</param>
+  /// <param name="shaveLimitW">The spread budget (<see cref="GuardDecision.ShaveLimitW"/>), W.</param>
+  /// <param name="capW">The cap, W.</param>
+  /// <param name="shaving">Shaving allowed (enabled, the SoC above the floor).</param>
+  public static int NextImportLimitW(int? previousW, int shaveLimitW, int capW, bool shaving)
+  {
+    int target = shaving ? Math.Min(shaveLimitW, MaxShaveLimitW) / 100 * 100 : capW;
+    return previousW is { } p && Math.Abs(target - p) < ImportLimitStepW ? p : target;
   }
 
   /// <summary>
