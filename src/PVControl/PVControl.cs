@@ -828,6 +828,8 @@ namespace NetDeamon.apps.PVControl
           scored_days = r.Correction.ScoredDays,
           median_ratio = Math.Round(r.Correction.MedianRatio, 3),
           temp_anomaly_k = r.Correction.TempAnomaly is { } a ? Math.Round(a, 1) : (double?)null,
+          snow_share = Math.Round(r.Correction.SnowShare, 3),
+          snow_days_skipped = r.Correction.SnowDaysSkipped,
           mae_raw_kwh = r.MaeRaw,
           mae_corrected_kwh = r.MaeCorrected,
           backtest_days = r.BacktestDays,

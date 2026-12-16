@@ -157,7 +157,8 @@ namespace NetDeamon.apps.PVControl.PvForecast
       await using var con = await OpenAsync();
       await using var cmd = con.CreateCommand();
       cmd.CommandText = """
-        SELECT f.day, f.total_wh, a.pv_wh, a.temp_day FROM dayahead f JOIN actual a ON a.day = f.day
+        SELECT f.day, f.total_wh, a.pv_wh, a.temp_day, o.value FROM dayahead f JOIN actual a ON a.day = f.day
+        LEFT JOIN observation o ON o.day = f.day AND o.key = 'inca_kwh_m2'
         WHERE f.source = $s AND f.day >= $f ORDER BY f.day
         """;
       cmd.Parameters.AddWithValue("$s", source);
@@ -165,7 +166,8 @@ namespace NetDeamon.apps.PVControl.PvForecast
       var days = new List<ScoredDay>();
       await using var rd = await cmd.ExecuteReaderAsync();
       while (await rd.ReadAsync())
-        days.Add(new ScoredDay(ParseDay(rd.GetString(0)), rd.GetDouble(1), rd.GetDouble(2), rd.IsDBNull(3) ? null : rd.GetDouble(3)));
+        days.Add(new ScoredDay(ParseDay(rd.GetString(0)), rd.GetDouble(1), rd.GetDouble(2), rd.IsDBNull(3) ? null : rd.GetDouble(3),
+          rd.IsDBNull(4) ? null : rd.GetDouble(4)));
       return days;
     }
   }

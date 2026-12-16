@@ -24,6 +24,84 @@ public class PvForecastTests : TestBase
 
   // ── Correction ──────────────────────────────────────────────────────────────────────────
 
+  // GeoSphere, 2026-11-11 … 12-15 as logged (day, day-ahead Wh, actual Wh, temp 09–14 h, INCA kWh/m²): snow on the panels
+  // 11-26 … 12-10 (the site lit, the panels dark), normal again from 12-11.
+  static readonly (string Day, double Forecast, double Actual, double? Temp, double? Inca)[] Live1215 =
+  [
+    ("2026-11-11", 5808, 6300, 7.4, 1.042),
+    ("2026-11-12", 4836, 4700, 10.6, 0.888),
+    ("2026-11-13", 7477, 5800, 5.7, 0.909),
+    ("2026-11-14", 10307, 8800, 6.5, 2.388),
+    ("2026-11-15", 8924, 7200, 3.8, 1.686),
+    ("2026-11-16", 7189, 6200, 5.2, 1.182),
+    ("2026-11-17", 3248, 4000, 9.4, 0.584),
+    ("2026-11-18", 8868, 6900, 14.1, 1.91),
+    ("2026-11-19", 4120, 2300, 8.3, 0.328),
+    ("2026-11-20", 4836, 3800, 11.0, 0.853),
+    ("2026-11-21", 8153, 6800, 7.6, 1.448),
+    ("2026-11-22", 6160, 6400, 3.4, 1.083),
+    ("2026-11-23", 8353, 6100, 3.5, 1.416),
+    ("2026-11-24", 8680, 7500, 2.2, 2.132),
+    ("2026-11-25", 6147, 5900, -0.2, 1.684),
+    ("2026-11-26", 2151, 300, 0.4, 0.301),
+    ("2026-11-27", 5588, 200, 1.3, 0.721),
+    ("2026-11-28", 7831, 200, 1.7, 0.938),
+    ("2026-11-29", 7583, 200, -0.1, 1.476),
+    ("2026-11-30", 4483, 200, 0.0, 0.725),
+    ("2026-12-01", 7938, 200, -1.1, 1.966),
+    ("2026-12-02", 7682, 100, -4.1, 0.966),
+    ("2026-12-03", 7492, 200, -4.6, 1.089),
+    ("2026-12-04", 3138, 200, -1.5, 0.768),
+    ("2026-12-05", 7427, 300, -1.1, 0.833),
+    ("2026-12-06", 7209, 200, -2.7, 0.643),
+    ("2026-12-07", 7085, 100, -3.0, 0.644),
+    ("2026-12-08", 2980, 200, -1.4, 0.812),
+    ("2026-12-09", 2856, 200, 2.1, 0.478),
+    ("2026-12-10", 1201, 300, 5.0, 0.508),
+    ("2026-12-11", 6005, 4600, 4.7, 0.87),
+    ("2026-12-12", 5722, 4700, 3.8, 0.761),
+    ("2026-12-13", 2087, 2700, 2.9, 0.456),
+    ("2026-12-14", 1938, 1900, 5.5, 0.263),
+    ("2026-12-15", 1955, 3300, 8.3, 0.547)
+  ];
+
+  static List<ScoredDay> LiveDays() =>
+    Live1215.Select(r => new ScoredDay(DateTime.Parse(r.Day), r.Forecast, r.Actual, r.Temp, r.Inca)).ToList();
+
+  [Fact]
+  public void Snow_TheSnowSpellIsLeftOut_TheCorrectionIsNormalAgain_Dec16()
+  {
+    // Live 2026-12-16: the 14 days were almost all snow — factor 0.063, a 2.25-kWh forecast cut to 0.15 kWh (1.0 kWh by 11:20).
+    var c = PvForecastCorrection.For(LiveDays(), new DateTime(2026, 12, 16), null, Config);
+    Assert.InRange(c.Factor, 0.75, 0.9);   // 0.83 (no temperature term here): 2.25 kWh → 1.9
+    Assert.Equal(1, c.SnowShare);
+    Assert.True(c.SnowDaysSkipped >= 10, $"{c.SnowDaysSkipped}");
+  }
+
+  [Fact]
+  public void Snow_WhileTheLastLitDayWasSnowCovered_TheForecastIsScaledDown()
+  {
+    var days = LiveDays();
+    var c = PvForecastCorrection.For(days, new DateTime(2026, 12, 2), null, Config);   // 12-01: 7 h of sun, 0.2 kWh
+    Assert.True(c.SnowShare < 0.1, $"{c.SnowShare}");
+    Assert.True(7700 * c.Factor < 1000, $"{7700 * c.Factor:F0} Wh");                   // forecast 7.7 kWh, actual 0.1
+    var d = days.Single(x => x.Day == new DateTime(2026, 12, 1));
+    Assert.True(PvSnowCover.IsSnow(d, PvSnowCover.Reference(days, d.Day)));
+    var thaw = days.Single(x => x.Day == new DateTime(2026, 12, 11));
+    Assert.False(PvSnowCover.IsSnow(thaw, PvSnowCover.Reference(days, thaw.Day)));
+    Assert.Equal(1, PvSnowCover.ShareFor(days, new DateTime(2026, 12, 12)));          // after the thaw: normal at once
+  }
+
+  [Fact]
+  public void Snow_ADarkDayCantTell_NoObservationNoSnow()
+  {
+    var dark = new ScoredDay(new DateTime(2026, 12, 14), 1900, 300, 5.5, 0.15);       // 0.15 kWh/m²: too dark to tell
+    Assert.Null(dark.YieldPerInca);
+    Assert.False(PvSnowCover.IsSnow(dark, 5));
+    Assert.Equal(1, PvSnowCover.ShareFor(Days(new DateTime(2026, 11, 9), 0.5, 0.5, 0.5), new DateTime(2026, 11, 10)));
+  }
+
+
   [Fact]
   public void Correction_TheMedianOfTheLast14Days_Nov9()
   {
@@ -226,8 +304,10 @@ public class PvForecastTests : TestBase
       var s = Assert.Single(await log.ScoredAsync("OpenMeteo", day.AddDays(-5)));
       Assert.Equal((10300.0, 3000.0, 6.2), (s.ForecastWh, s.ActualWh, s.TempDay!.Value));
       Assert.Equal([day], await log.UnobservedDaysAsync(day.AddDays(-5), "inca_kwh_m2"));
-      await log.SetObservationsAsync(day, new Dictionary<string, double> { ["inca_kwh_m2"] = 0.68 });
+      Assert.Null(Assert.Single(await log.ScoredAsync("OpenMeteo", day.AddDays(-5))).IncaKwhM2);   // not observed yet
+      await log.SetObservationsAsync(day, new Dictionary<string, double> { ["inca_kwh_m2"] = 0.68, ["station_23_sun_h"] = 2.1 });
       Assert.Empty(await log.UnobservedDaysAsync(day.AddDays(-5), "inca_kwh_m2"));
+      Assert.Equal(0.68, Assert.Single(await log.ScoredAsync("OpenMeteo", day.AddDays(-5))).IncaKwhM2);   // the snow check's irradiance
     }
     finally { File.Delete(path); }
   }

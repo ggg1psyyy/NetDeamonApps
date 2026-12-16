@@ -1970,3 +1970,20 @@ last cycle is older than 2 min. Not covered: a bulk charge (leaving Manual Mode 
 throttled to 0 A first, then the EV paused) and `force_discharge`. With the cap off, the loops' limit is the number's
 30 kW (it was `cap_kw` × 1000 = 0, which would have shaved every import).
 
+### Snow on the panels isn't a forecast error (2026-12-16)
+
+From 2026-11-26 to 12-10 the panels gave 0.1–0.3 kWh a day while GeoSphere's INCA measured 0.5–2 kWh/m² at the site
+(up to 7 h of sun at the stations), at −4.6…+1 °C: snow on the panels. Their yield per irradiance fell from 3.5–7 to
+0.1–0.6 kWh per kWh/m² and was back at 5–6 from 12-11. The forecasts were right; the correction (the median of
+actual ÷ forecast over 14 days) learned the snow as a factor of 0.063 and, on 12-16, cut a 2.25-kWh forecast to
+0.15 kWh with 1.0 kWh already produced by 11:20 — it would have taken another week to forget it. A snow day is a
+state of the panels, not of the weather model: `PvSnowCover` tells it from the yield per irradiance (under a quarter
+of the 75th percentile of the last 60 days' lit days — above the median so a snow spell of a few weeks doesn't move
+the reference; days under 0.2 kWh/m² can't tell — the logged days at 0.26–0.33 still told clearly), leaves those days out of the correction and, while the last day
+that could tell was snow-covered, scales the forecast by its share. Replayed on the logged days (GeoSphere): during
+the spell 0.2–0.4 kWh instead of 3.5–6.4 (the first two days can't be caught — no snow day yet), from the day after
+the thaw normal at once (12-12: 4.69 vs 4.7 kWh actual, the old 0.29), 12-16: factor 0.83 instead of 0.069 (without the temperature term; the test pins it). Not caught
+when they happen: the thaw day itself (12-11: 0.64 kWh forecast, 4.6 actual); a whole-day PV outage looks like snow
+for one day; a spell longer than about six weeks moves the reference. No
+temperature rule for the melt: the first lit day with a normal yield ends the state, whatever melted it.
+

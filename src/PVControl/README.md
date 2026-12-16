@@ -109,6 +109,11 @@ also gives the planners the PV they plan with — see **Steering** below.
   otherwise none), shifted by `TemperatureSlopePerK` per K the day is forecast warmer than those days were. The
   cautious value is the source's band low end corrected, or the `CautiousPercentile` of the ratios for a source
   without a band.
+- **Snow on the panels** (`PvSnowCover`): a day the weather service measured at least 0.2 kWh/m² at the site
+  (`inca_kwh_m2`) but the panels gave under a quarter of their normal yield per irradiance (the 75th percentile of
+  the lit days in the last 60) was snow-covered — no forecast error, so it's left out of the correction (the window
+  reaches further back). While the last day that could tell (lit, within 5 days) was snow-covered, the forecast is
+  scaled by that day's share of the normal yield; the first normal day ends it.
 - **Steering** (`Mode: Steer`): the planners' PV (`Prediction_PV`, today and tomorrow per quarter) is the first
   usable source's forecast × its learned factor for the slot's day; hourly values are split evenly into their quarters.
   A source is usable while its last fetch is at most `SteerMaxAgeHours` (6) old, it has learned a correction
@@ -123,7 +128,7 @@ also gives the planners the PV they plan with — see **Steering** below.
   Shadow: the main source's corrected forecast), unknown when there is none;
   `used_by_pvcontrol`, `steering_source`, `steering_run`, `steering_fallback` (why the first source doesn't steer); `sources`
   (per source: today — the merged runs, the whole day — and tomorrow raw and corrected, tomorrow cautious and high, factor, scored days, temperature
-  anomaly, the mean absolute error raw vs corrected over the backtest window), `recent` (the main source's scored
+  anomaly, `snow_share` (1 = no snow), `snow_days_skipped`, the mean absolute error raw vs corrected over the backtest window), `recent` (the main source's scored
   days: forecast, corrected, actual), `measured_day`/`measured` (the newest measured day), `attribution`.
 
 ## Off-grid
@@ -507,7 +512,7 @@ dotnet test tests/PVControl.Tests
 | `NetworkPricePeriodTests` | Month/hour windows of network price overrides (SNAP, WiNAP) and their first/last year |
 | `EnergyCostTests` | Gross import price composition (markup, network fee, tax; a fixed-price contract's energy price) |
 | `PVControlExtensionsTests` | PVControl's helpers: prediction windows, quarter hours, daily running sums, running averages |
-| `PvForecastTests` | PV forecast shadow: the learned correction (median, window, temperature, limits, backtest), GeoSphere's recorded responses (forecast, ensemble, station, INCA), the measured day from DataLogger's hours (reset hour, DST), the log, an evening snapshot and scoring with fake sources |
+| `PvForecastTests` | PV forecast shadow: the learned correction (median, window, temperature, limits, backtest, snow cover on the logged days), GeoSphere's recorded responses (forecast, ensemble, station, INCA), the measured day from DataLogger's hours (reset hour, DST), the log, an evening snapshot and scoring with fake sources |
 | `LoadModelTests`, `WeatherForecastTests` | Weather-aware load forecast: data cleaning, heat demand (energy signature, 48-h scaling, heating off / just switched on), base level, night scoring, model vs fallback on a temporary DB; parsing a real Pirate Weather forecast |
 | `ChargeAbovePriceLimitTests` | Above the force-charge price limit a grid charge only protects the floor, never the forecast margin alone |
 | `EvDirectFromGridTests` | PriorityPlus: battery if no grid is needed or it costs less, otherwise directly from the grid; a running session keeps its supply (battery held, or alongside a force_charge), round-trip loss in the cost |
