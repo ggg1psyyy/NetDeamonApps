@@ -11,7 +11,10 @@ namespace NetDeamon.apps.PVControl.Managers
   /// 2026-10-26/27: 5.07 kW at 21 %, 3.33 kW at 63 %; Manual Force Charge ~7.45 kW up to 89 %, BMS
   /// limit 35 A). Learned from VPP charges that run below the command: per <see cref="BucketPct"/>-%
   /// SoC bucket a moving average of the measured power, a line fitted through the buckets once they
-  /// span <see cref="MinSpanPct"/>; until then the configured default line.
+  /// span <see cref="MinSpanPct"/>; until then the configured default line. A charge that reaches its
+  /// command only says the inverter manages at least that (<see cref="ObserveAtLeast"/>): it raises a
+  /// bucket below it, never lowers one — since solax-modbus 2026.12.01 VPP charged the full 6.9 kW at
+  /// 22–26 % (2026-12-09) while the curve, learning only readings under the command, stayed at ~5 kW.
   /// </summary>
   public sealed class VppChargeCurve(double defaultAt0W, double defaultSlopeWPerPct)
   {
@@ -36,6 +39,36 @@ namespace NetDeamon.apps.PVControl.Managers
       if (socPercent is < 0 or > 100 || batteryW <= 0) return;
       int b = Bucket(socPercent);
       _buckets[b] = _buckets.TryGetValue(b, out var v) ? (v.W + Alpha * (batteryW - v.W), v.N + 1) : (batteryW, 1);
+    }
+
+    /// <summary>Adds a reading of a VPP charge that reaches its command: the limit is at least this. Moves a bucket
+    /// below it toward it like <see cref="Observe"/>; a bucket at or above it stays (the inverter may manage more).</summary>
+    /// <param name="socPercent">SoC, %.</param>
+    /// <param name="batteryW">Measured battery charge power, W.</param>
+    public void ObserveAtLeast(int socPercent, double batteryW)
+    {
+      if (socPercent is < 0 or > 100 || batteryW <= 0) return;
+      if (_buckets.TryGetValue(Bucket(socPercent), out var v) && v.W >= batteryW) return;
+      Observe(socPercent, batteryW);
+    }
+
+    /// <summary>Under the command by more than this, a reading is the inverter's limit, W.</summary>
+    public const int UnderCommandW = 300;
+
+    /// <summary>
+    /// Learns from a reading of a running VPP charge: clearly under an unthrottled command it is the inverter's limit
+    /// (<see cref="Observe"/>; under a throttled one it says nothing); at or above the command the limit is at least the
+    /// command (<see cref="ObserveAtLeast"/>, never more — a lagging average after the throttle lowered it proves no more).
+    /// </summary>
+    /// <param name="socPercent">SoC, %.</param>
+    /// <param name="measuredW">Measured battery charge power, W.</param>
+    /// <param name="commandW">Commanded battery power, W.</param>
+    /// <param name="throttled">Whether the import cap lowered the command.</param>
+    public void Learn(int socPercent, double measuredW, int commandW, bool throttled)
+    {
+      if (commandW <= 0 || measuredW <= 0) return;
+      if (measuredW < commandW - UnderCommandW) { if (!throttled) Observe(socPercent, measuredW); }
+      else ObserveAtLeast(socPercent, Math.Min(measuredW, commandW));
     }
 
     /// <summary>The curve in use: fitted when the buckets allow it, else the default.</summary>

@@ -1038,18 +1038,18 @@ namespace NetDeamon.apps.PVControl
 
     /// <summary>
     /// Learns the VPP charge curve (<see cref="Managers.VppChargeCurve"/>) from a remote-controlled grid
-    /// charge that runs below its command: not bulk, not throttled by the import cap, in sync, ramped up
-    /// (a minute after the command), the measured battery power clearly under the command. Published as
+    /// charge: not bulk, in sync, ramped up (a minute after the command). The measured battery power clearly under
+    /// an unthrottled command is the inverter's limit; one that reaches its command (throttled or not) says the
+    /// limit is at least that (<see cref="Managers.VppChargeCurve.ObserveAtLeast"/>). Published as
     /// sensor.pv_control_vpp_charge_limit once a minute (the buckets persist there).
     /// </summary>
     /// <param name="now">Current time.</param>
     private async Task LearnVppCurveAsync(DateTime now)
     {
       int soc = _house.Battery.BatterySoc;
-      if (_inverterCommand is { Mode: InverterModes.force_charge or InverterModes.force_charge_grid_only, Bulk: false } c
-          && !_chargeThrottled && InverterInSync && now - _inverterCommandIssued >= TimeSpan.FromMinutes(1) && soc is > 5 and < 97
-          && _house.Battery.CurrentAverageBatteryChargeDischargePower is var w && w > 0 && w < c.BatteryPowerW - 300)
-        _house.VppCurve.Observe(soc, w);
+      if (_inverterCommand is { Mode: InverterModes.force_charge or InverterModes.force_charge_grid_only, Bulk: false, ShaveW: 0 } c
+          && InverterInSync && now - _inverterCommandIssued >= TimeSpan.FromMinutes(1) && soc is > 5 and < 97)
+        _house.VppCurve.Learn(soc, _house.Battery.CurrentAverageBatteryChargeDischargePower, c.BatteryPowerW, _chargeThrottled);
       if (_vppCurveEntity is null || now - _vppCurvePublished < TimeSpan.FromMinutes(1)) return;
       _vppCurvePublished = now;
       var (at0, slope, learned) = _house.VppCurve.Line;

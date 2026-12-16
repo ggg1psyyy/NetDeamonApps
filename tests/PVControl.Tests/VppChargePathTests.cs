@@ -66,6 +66,74 @@ public class VppChargePathTests
     Assert.True(restored.Line.Learned);
   }
 
+  // sensor.pv_control_vpp_charge_limit's buckets, live 2026-12-16 (learned Oct–Dec under the command).
+  const string LiveBuckets1216 = "10:5020:50;15:5224:223;20:5820:232;25:5453:120;30:4673:136;35:4500:183;40:4233:216;45:3967:234;"
+    + "50:3768:242;55:3510:258;60:3315:249;65:3177:220;70:2933:264;75:2785:271;80:2496:266;85:2294:240;90:2201:418;95:2075:94";
+
+  static int BucketW(VppChargeCurve c, int bucket) =>
+    int.Parse(c.Serialize().Split(';').Single(b => b.StartsWith($"{bucket}:")).Split(':')[1]);
+
+  [Fact]
+  public void Curve_AChargeThatReachesItsCommand_RaisesTheCurve_Dec09()
+  {
+    // 2026-12-09 (solax-modbus 2026.12.01): VPP charged the full 6.9 kW commanded at 22–26 %; the curve said ~5.1 kW and,
+    // learning only readings under the command, could never rise. An at-least reading every 15 s for 15 minutes moves
+    // its bucket; the line through all buckets only a little:
+    var curve = new VppChargeCurve(5950, -41);
+    curve.Restore(LiveBuckets1216);
+    int before = curve.MaxW(24);
+    for (int i = 0; i < 60; i++) curve.ObserveAtLeast(24, 6900);
+    Assert.InRange(BucketW(curve, 20), 6500, 6900);                              // 5820 → near the 6.9 kW, never above
+    Assert.True(curve.MaxW(24) > before, $"{before} → {curve.MaxW(24)}");
+    // A night charge 20 → 60 % at the full 6.9 kW (≈ 15 kWh battery: ~1.3 min per %, 5 readings per %):
+    for (int soc = 20; soc < 60; soc++)
+      for (int i = 0; i < 5; i++) curve.ObserveAtLeast(soc, 6900);
+    Assert.True(curve.MaxW(24) >= 6000, $"{curve.MaxW(24)}");
+    Assert.True(curve.MaxW(90) <= 3500, $"{curve.MaxW(90)}");                     // the full battery's limit learned under the command stays
+  }
+
+  [Theory]
+  [InlineData(4000, 6900, false, "20:4000:1")]   // clearly under an unthrottled command: the inverter's limit
+  [InlineData(4000, 6900, true, "")]             // under a throttled one: says nothing
+  [InlineData(6800, 6900, false, "20:6800:1")]   // at the command: at least that
+  [InlineData(3000, 3000, true, "20:3000:1")]    // a throttled command reached: at least that
+  [InlineData(6000, 4000, true, "20:4000:1")]    // above the command (the average lags the lowered throttle): the command
+  [InlineData(2000, 0, true, "")]                // no command: nothing
+  [InlineData(0, 6900, false, "")]               // not charging: nothing
+  public void Curve_Learn_WhichReadingCountsHow(double measuredW, int commandW, bool throttled, string buckets)
+  {
+    var curve = new VppChargeCurve(5950, -41);
+    curve.Learn(22, measuredW, commandW, throttled);
+    Assert.Equal(buckets, curve.Serialize());
+  }
+
+  [Fact]
+  public void Curve_Learn_AtTheCommand_NeverLowers_UnderIt_Does()
+  {
+    var curve = new VppChargeCurve(5950, -41);
+    curve.Restore(LiveBuckets1216);
+    curve.Learn(22, 3000, 3000, throttled: true);                                  // 5820 stays
+    Assert.Equal(5820, BucketW(curve, 20));
+    curve.Learn(22, 3000, 6900, throttled: false);                                 // the inverter limiting: lowers
+    Assert.True(BucketW(curve, 20) < 5820);
+  }
+
+  [Fact]
+  public void Curve_AtLeast_NeverLowersABucket_StartsAnEmptyOne()
+  {
+    var curve = new VppChargeCurve(5950, -41);
+    curve.Restore(LiveBuckets1216);
+    string before = curve.Serialize();
+    for (int i = 0; i < 50; i++) curve.ObserveAtLeast(22, 3000);                  // a throttled command of 3 kW reached
+    Assert.Equal(before, curve.Serialize());
+    var empty = new VppChargeCurve(5950, -41);
+    empty.ObserveAtLeast(22, 6900);
+    Assert.Equal("20:6900:1", empty.Serialize());
+    empty.ObserveAtLeast(22, 0);
+    empty.ObserveAtLeast(101, 9000);
+    Assert.Equal("20:6900:1", empty.Serialize());
+  }
+
   static readonly DateTime Night = new(2026, 10, 28, 0, 0, 0);
 
   /// <summary>Night prices: hourly (four equal quarters per hour) or quarter-hourly (each quarter its own price).</summary>

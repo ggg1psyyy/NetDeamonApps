@@ -1098,6 +1098,19 @@ versions per charge (7050/7200/7350 W), and a nominal 240 V — the fix until th
 was a second voltage next to the measured one the import cap guard budgets with (~4 % apart).
 A started charge runs at least a minute — RAM writes don't wear, but a stop 15 s after the start
 (live 01:31:15–01:31:30) is noise.
+
+**The curve also learns upward (2026-12-16).** It learned only readings clearly under the command (the
+inverter limiting). Since solax-modbus 2026.12.01 a VPP charge reached the full 6.9 kW commanded
+(2026-12-09 at 22–26 %), so no reading came and the curve stayed at ~5 kW (5.04 kW at 26 % on 12-16,
+4400 readings since October) — the plan counted ~5 kW where 6.9 kW came. A charge that
+reaches its command only says the limit is *at least* that (the command is the full current unless the
+import cap throttles it): `VppChargeCurve.ObserveAtLeast` moves a bucket below the reading toward it like
+any reading and leaves one at or above it alone, so a throttled 3-kW command reached never lowers the
+curve; a reading above the command counts as the command (`VppChargeCurve.Learn`: the average lags after the
+throttle lowers it, and a stuck high bucket would only come down with a reading under an unthrottled command).
+The curve only rises where charges run — the 65–95 % buckets keep their October values until one passes. The line is fitted through all buckets, so one bucket barely moves it; a night charge 20 → 60 %
+at 6.9 kW lifts 24 % from ~5.1 to over 6 kW, the high-SoC buckets learned under the command (2–3 kW at
+70–95 %) stay. Whether bulk is still needed once the curve sits near 7 kW is open.
 An earlier VPP start beats a later bulk one (`VppNowBeatsBulkLater`): the N-cheapest-quarters rule
 counts the energy needed from the SoC of each quarter, so with every quarter of discharge N can cross
 the next whole number mid-hour — a sweep of 2,400 night plans found starts at :15/:30/:45 — and that
