@@ -12,6 +12,30 @@ using System.Web;
 
 namespace NetDeamon.apps
 {
+  /// <summary>
+  /// An HA state's text read as a value — once for every app (review 2026-12-18: written out about eight times, some
+  /// copies took "NaN" as a number).
+  /// </summary>
+  public static class HaState
+  {
+    /// <summary>A state as a number; null if it isn't one (unknown, unavailable, text, NaN/∞ — a sensor's dropout
+    /// value would poison a mean or a counter).</summary>
+    /// <param name="state">The state.</param>
+    public static double? Number(string? state) =>
+      double.TryParse(state, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) && double.IsFinite(v) ? v : null;
+
+    /// <summary>A switch's state: on, off, else null (unknown, unavailable).</summary>
+    /// <param name="state">The state.</param>
+    public static bool? OnOff(string? state) => state?.ToLowerInvariant() switch { "on" => true, "off" => false, _ => null };
+
+    /// <summary>A time of day in HA's formats (H:mm, HH:mm, with or without seconds).</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="time">The time; default on failure.</param>
+    /// <returns>False if the text is no time.</returns>
+    public static bool TryParseTime(string? text, out TimeOnly time) =>
+      TimeOnly.TryParseExact(text?.Trim(), ["H:mm", "HH:mm", "H:mm:ss", "HH:mm:ss"], CultureInfo.InvariantCulture, DateTimeStyles.None, out time);
+  }
+
   public struct SensorData
   {
     [JsonPropertyName("entity_id")]
@@ -146,7 +170,7 @@ namespace NetDeamon.apps
       }
       else if (typeof(T) == typeof(float))
       {
-        if (float.TryParse(entity.State, NumberStyles.Any, CultureInfo.InvariantCulture, out float value))
+        if (float.TryParse(entity.State, NumberStyles.Any, CultureInfo.InvariantCulture, out float value) && float.IsFinite(value))
         {
           dynamic result = numericalGetBaseValue ? value * entity.GetUnitMultiplicator() : value;
           resultValue = (T)result;

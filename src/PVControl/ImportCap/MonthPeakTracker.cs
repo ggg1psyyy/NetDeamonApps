@@ -11,13 +11,7 @@ public sealed class MonthPeakTracker
   /// <summary>Restores the peak after a restart from one of several sources (the sensor, the DataLogger):
   /// the higher one of the same month wins; ignored if impossible.</summary>
   /// <param name="peak">Stored peak.</param>
-  public void Restore(QuarterResult peak)
-  {
-    if (!Plausible(peak)) return;
-    if (Peak is { } p && SameMonth(p.Start, peak.Start) && p.AvgKw >= peak.AvgKw) return;
-    if (Peak is { } q && q.Start > peak.Start && !SameMonth(q.Start, peak.Start)) return;   // a later month's peak stays
-    Peak = peak;
-  }
+  public void Restore(QuarterResult peak) => Observe(peak);   // the same rule as a finished quarter
 
   /// <summary>A DataLogger hourly row's highest 15-min import as a peak (the row's timestamp is its hour's last second;
   /// the quarter within the hour isn't stored, so the hour's start stands for it).</summary>

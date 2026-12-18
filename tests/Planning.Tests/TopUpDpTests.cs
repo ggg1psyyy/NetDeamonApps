@@ -18,7 +18,7 @@ public class TopUpDpTests : TestBase
   static readonly DateTime Deadline = Day.AddDays(1).AddHours(7);
 
   static SimulationInput Input(bool armed, int target = 90, float limit = 0.25f, int cheapQuarters = 8, int soc = 60, TimeOnly? readyBy = null,
-    bool enforced = false)
+    bool enforced = false, float? flat = null)
   {
     var load = new Dictionary<DateTime, int>();
     var pv = new Dictionary<DateTime, int>();
@@ -28,7 +28,7 @@ public class TopUpDpTests : TestBase
     {
       load[t] = 75;   // 300 W
       pv[t] = 0;
-      float p = t >= cheapFrom && t < cheapFrom.AddMinutes(15 * cheapQuarters) ? 0.20f : t >= Deadline ? 0.10f : 0.30f;
+      float p = flat ?? (t >= cheapFrom && t < cheapFrom.AddMinutes(15 * cheapQuarters) ? 0.20f : t >= Deadline ? 0.10f : 0.30f);
       prices.Add(new PriceTableEntry(t, t.AddMinutes(15), p));
     }
     return new SimulationInput
@@ -78,6 +78,20 @@ public class TopUpDpTests : TestBase
     var goal = PlanEvaluation.TopUpGoalOf(input.WithBatteryLosses(), new DpOptions())!.Value;
     Assert.True(Soc.FromWhExact(goal.TargetWh, input.BatteryCapacityWh) < SocAt(plan, input));
     Assert.Equal(0, plan.Cost.TopUpShortfall);
+  }
+
+  [Fact]
+  public void LoadPlanningInput_TheLimitAgainstThePricePaid()
+  {
+    // Review 2026-12-18: on the load-planning input (the market's prices for placing loads, the fixed price paid) the
+    // goal took the market's cheap quarters as under the limit — the price paid (0.35, over 0.25) buys nothing.
+    var paidFixed = Input(armed: true, flat: 0.35f);
+    var loadPlanning = paidFixed.ForLoadPlanning(Input(armed: true).ImportPrices);
+    var goal = PlanEvaluation.TopUpGoalOf(loadPlanning.WithBatteryLosses(), new DpOptions())!.Value;
+    var nothingCheap = PlanEvaluation.TopUpGoalOf(Input(armed: true, limit: 0.15f).WithBatteryLosses(), new DpOptions())!.Value;
+    Assert.Equal(nothingCheap.TargetWh, goal.TargetWh);
+    // the greedy plan too: no top-up charge in the market's cheap quarters (it bought all eight before)
+    Assert.DoesNotContain(EnergySimulator.Simulate(loadPlanning).Slots, s => s.State.ModeReason == ForceChargeReasons.ForcedChargeAtMinimumPrice);
   }
 
   [Fact]

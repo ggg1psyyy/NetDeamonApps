@@ -144,7 +144,7 @@ namespace NetDeamon.apps.PVControl
         if (schedLoad.Config.ActualEnergyEntity is not null)
         {
           if (schedLoad.Config.ActualEnergyEntity.TryGetStateValue(out float initEnergy, numericalGetBaseValue: false))
-            schedLoad.LastEnergySum = initEnergy;
+            schedLoad.EnergyCounter.Next(initEnergy);   // the base
           schedLoad.Config.ActualEnergyEntity.StateChanges().SubscribeAsync(async _ => await UserStateChanged(schedLoad.Config.ActualEnergyEntity));
         }
       }
@@ -342,7 +342,7 @@ namespace NetDeamon.apps.PVControl
       {
         if (!schedLoad.Config.ActualEnergyEntity!.TryGetStateValue(out float energy, numericalGetBaseValue: false))
           continue;
-        float diff = energy - schedLoad.LastEnergySum;
+        float diff = schedLoad.EnergyCounter.Next(energy);   // a blip to 0 and back isn't booked twice (CounterReader)
         // Clamp: a single delta larger than 2 h at the load's typical power is a sensor glitch.
         float maxDiff = CostMeter.MaxStepKwh(Math.Max(schedLoad.Config.AvgPowerWDefault, schedLoad.LearnedPowerW));
         if (diff > maxDiff)
@@ -365,7 +365,6 @@ namespace NetDeamon.apps.PVControl
           await PublishTotalAsync(schedLoad.CostTotal, schedLoad.TotalCostEurEntity);
           await LearnEnergyPerLevelAsync(schedLoad);
         }
-        schedLoad.LastEnergySum = energy;
       }
       foreach (var meter in CostMeters.Where(m => entity.EntityId == m.Config.EnergyEntity!.EntityId))
       {

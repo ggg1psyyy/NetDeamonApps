@@ -167,8 +167,8 @@ public sealed class WarmWaterController
     if (OutsideEfficiencyUsed)
       prices = WarmWaterPlanner.WithOutsideEfficiency(prices, slots.Select(s => Weather!.Temperature(s)).ToList(), Config.EfficiencyChangePerK);
     var periods = _periods
-      .Where(p => IsOn(p.Enabled) && SchedulableLoadRuntime.TryParseReadyBy(p.Time.State, out _))
-      .Select(p => (SchedulableLoadRuntime.TryParseReadyBy(p.Time.State, out var t) ? t : default, p.Config.DurationMinutes));
+      .Where(p => IsOn(p.Enabled) && HaState.TryParseTime(p.Time.State, out _))
+      .Select(p => (HaState.TryParseTime(p.Time.State, out var t) ? t : default, p.Config.DurationMinutes));
     var comfort = WarmWaterControl.ComfortWindows(periods, now, horizonEnd, ComfortTemp + Config.ComfortMarginK);
 
     // A heating that runs is never stopped (WarmWaterControl), so the plan heats it to its target
@@ -197,7 +197,7 @@ public sealed class WarmWaterController
   double? OneTimeSetpoint => Config.OneTimeSetpointEntity.TryGetStateValue(out float s, numericalGetBaseValue: false) ? s : null;
 
   /// <summary>On/off of a binary entity; null while unavailable (the heat pump's KNX link drops out now and then).</summary>
-  static bool? OnOff(Entity e) => e.State?.ToLowerInvariant() switch { "on" => true, "off" => false, _ => null };
+  static bool? OnOff(Entity e) => HaState.OnOff(e.State);
 
   // ── Control ────────────────────────────────────────────────────────────────────────────────
   /// <summary>Grid import left under the import cap for a new heating, W; null = no cap (set by PVControl each cycle).</summary>
@@ -322,8 +322,8 @@ public sealed class WarmWaterController
         return;
       }
       var temps = tempHistory
-        .Where(h => double.TryParse(h.State, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
-        .Select(h => (Time: h.LastChanged.ToLocalTime(), Temp: double.Parse(h.State, CultureInfo.InvariantCulture)))
+        .Select(h => (Time: h.LastChanged.ToLocalTime(), Temp: HaState.Number(h.State)))
+        .Where(h => h.Temp is not null).Select(h => (h.Time, Temp: h.Temp!.Value))
         .OrderBy(h => h.Time).ToList();
       var intervals = OnIntervals(heatHistory.Select(h => (h.LastChanged.ToLocalTime(), h.State)));
 
@@ -336,8 +336,7 @@ public sealed class WarmWaterController
           var (okP, powerHistory) = await PVCC_ApiManager.GetEntityHistoryAsync(Config.PowerEntity, a, ct, getMinimal: true, endDateTime: b);
           if (okP)
             power = StepFunction.TimeWeightedAverage(powerHistory
-              .Where(h => double.TryParse(h.State, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
-              .Select(h => (h.LastChanged.ToLocalTime(), (double?)double.Parse(h.State, CultureInfo.InvariantCulture))).ToList(), a, b);
+              .Select(h => (h.LastChanged.ToLocalTime(), HaState.Number(h.State))).Where(h => h.Item2 is not null).ToList(), a, b);
         }
         runs.Add(new HeatingRun(a, b, StepFunction.ValueAt(temps, a), StepFunction.ValueAt(temps, b), power));
       }
@@ -412,7 +411,7 @@ public sealed class WarmWaterController
     {
       string ps = $"{p}_{period.Name.ToSlug()}";
       var time = await RegisterSensor($"time.{ps}", $"{Config.Name} - {period.Name}", null, "mdi:clock-outline",
-        defaultValue: SchedulableLoadRuntime.TryParseReadyBy(period.DefaultTime, out var t) ? t.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "07:00:00",
+        defaultValue: HaState.TryParseTime(period.DefaultTime, out var t) ? t.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "07:00:00",
         reRegister: reset);
       var enabled = await RegisterSensor($"switch.{ps}_enabled", $"{Config.Name} - {period.Name} enabled", "switch", "mdi:calendar-check",
         defaultValue: "ON", reRegister: reset);
@@ -438,7 +437,7 @@ public sealed class WarmWaterController
     }
     else if (id == _comfortTempEntity.EntityId || id == _boostTempEntity.EntityId)
     {
-      if (double.TryParse(newState, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+      if (HaState.Number(newState) is { } v)
         await PVCC_EntityManager.SetStateAsync(id, Math.Clamp(v, 30, Config.MaxTemp).ToString(CultureInfo.InvariantCulture));
     }
     else if (id == _boostEntity.EntityId)
@@ -450,7 +449,7 @@ public sealed class WarmWaterController
     }
     else if (_periods.Any(p => p.Time.EntityId == id))
     {
-      if (SchedulableLoadRuntime.TryParseReadyBy(newState, out var t))
+      if (HaState.TryParseTime(newState, out var t))
         await PVCC_EntityManager.SetStateAsync(id, t.ToString("HH:mm:ss", CultureInfo.InvariantCulture));
     }
     else

@@ -99,8 +99,8 @@ public sealed class QuarterImport(int sources)
   public static double? CounterAt(IEnumerable<(DateTime Time, string? State)> history, DateTime at, double toKwh)
   {
     var readings = history
-      .Where(h => h.Time <= at && double.TryParse(h.State, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
-      .Select(h => (h.Time, Value: double.Parse(h.State!, System.Globalization.CultureInfo.InvariantCulture) * toKwh))
+      .Where(h => h.Time <= at).Select(h => (h.Time, Value: HaState.Number(h.State) * toKwh))
+      .Where(h => h.Value is not null).Select(h => (h.Time, Value: h.Value!.Value))
       .ToList();
     return readings.Count > 0 ? StepFunction.ValueAt(readings, at) : null;
   }

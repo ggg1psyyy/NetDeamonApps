@@ -195,17 +195,14 @@ public sealed class HeatingTest : IAsyncInitializable, IAsyncDisposable
   // ── Reading HA ─────────────────────────────────────────────────────────────────────────────
   TestSettings Settings() => new(
     Armed: _armed.State?.Equals("on", StringComparison.OrdinalIgnoreCase) ?? false,
-    StartTime: TryTime(_startTime.State, out var t) ? t : TryTime(_config.DefaultStartTime, out var d) ? d : new TimeOnly(22, 0),
+    StartTime: HaState.TryParseTime(_startTime.State, out var t) ? t : HaState.TryParseTime(_config.DefaultStartTime, out var d) ? d : new TimeOnly(22, 0),
     DurationHours: Number(_duration) ?? _config.DefaultDurationHours,
     OffsetK: Number(_offset) ?? _config.DefaultOffsetK);
 
-  static bool TryTime(string? s, out TimeOnly t) =>
-    TimeOnly.TryParseExact(s?.Trim(), ["H:mm", "HH:mm", "H:mm:ss", "HH:mm:ss"], CultureInfo.InvariantCulture, DateTimeStyles.None, out t);
 
-  static double? Number(Entity? e) =>
-    e?.State is { } s && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : null;
+  static double? Number(Entity? e) => HaState.Number(e?.State);
 
-  static bool? OnOff(Entity? e) => e?.State?.ToLowerInvariant() switch { "on" => true, "off" => false, _ => null };
+  static bool? OnOff(Entity? e) => HaState.OnOff(e?.State);
 
   static double? NumberAttribute(Entity e, string name) =>
     e.TryGetJsonAttribute(name, out JsonElement a) && a.ValueKind == JsonValueKind.Number ? a.GetDouble() : null;
@@ -260,7 +257,7 @@ public sealed class HeatingTest : IAsyncInitializable, IAsyncDisposable
       new { min = -6, max = 0, step = 0.5, mode = "box", unit_of_measurement = "K" },
       _config.DefaultOffsetK.ToString(CultureInfo.InvariantCulture));
     _startTime = await RegisterAsync("time.heating_test_start", "Heating Test - Start", null, "mdi:clock-start", null,
-      TryTime(_config.DefaultStartTime, out var t) ? t.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "22:00:00");
+      HaState.TryParseTime(_config.DefaultStartTime, out var t) ? t.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "22:00:00");
     _duration = await RegisterAsync("number.heating_test_duration", "Heating Test - Duration", null, "mdi:timer-outline",
       new { min = 1, max = 16, step = 0.5, mode = "box", unit_of_measurement = "h" },
       _config.DefaultDurationHours.ToString(CultureInfo.InvariantCulture));
@@ -288,10 +285,10 @@ public sealed class HeatingTest : IAsyncInitializable, IAsyncDisposable
     }
     else if (entity.EntityId == _startTime.EntityId)
     {
-      if (!TryTime(state, out var t)) return;
+      if (!HaState.TryParseTime(state, out var t)) return;
       echo = t.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
     }
-    else if (!double.TryParse(state, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+    else if (HaState.Number(state) is null)
       return;
     await _mqtt.SetStateAsync(entity.EntityId, echo);
     await CycleAsync(); // a disarm restores the level right away

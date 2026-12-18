@@ -62,6 +62,11 @@ public class SimulationInput
   /// <returns>Whether there is one.</returns>
   public bool TryGetPaidPrice(DateTime t, out float price) => (PaidImportPrices ?? ImportPrices).TryGetPrice(t, out price);
 
+  /// <summary>The price paid in a quarter, the list's mean where it has none — what the price limit
+  /// (<see cref="ForceChargeMaxPrice"/>) is checked against, like <see cref="SimulationResult.IsGridCheapVs"/>.</summary>
+  /// <param name="t">The quarter's start.</param>
+  public float PaidPriceOrMean(DateTime t) => (PaidImportPrices ?? ImportPrices).GetPriceOrMean(t);
+
   /// <summary>The input the loads are placed on under the fixed tariff: the market's import prices (their timing costs
   /// nothing at a fixed price, so they sit where the market is cheap — where a switch wants them), without the fixed
   /// tariff's rules; the price limit still checked against the fixed price paid (<see cref="PaidImportPrices"/>).</summary>

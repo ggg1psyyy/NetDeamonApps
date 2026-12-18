@@ -342,7 +342,7 @@ public static class PlanEvaluation
     for (var t = start; t < deadline; t = t.AddMinutes(TimeRange.SlotMinutes))
     {
       var (pv, load, extra) = input.SlotEnergyWh(t);
-      bool cheap = input.ImportPrices.GetPriceOrMean(t) <= input.ForceChargeMaxPrice;
+      bool cheap = input.PaidPriceOrMean(t) <= input.ForceChargeMaxPrice;   // the price paid (review 2026-12-18: the market's on a load-planning input)
       double fraction = input.SlotFraction(t);
       var (ch, dis, _, _) = BatteryDpPlanner.Flows(input, InverterModes.normal, false, 0, pv, load + extra, energy, fraction);
       if (cheap)
@@ -497,15 +497,13 @@ public static class BatteryDpPlanner
             if (lastCharge[path] == flows) { capped[path] = true; continue; }
             lastCharge[path] = flows;
           }
-          var (ch, dis, imp, exp) = flows;
+          var (ch, dis, _, _) = flows;
           // A "charge" that stores under 1 % is a hold under another name (the battery doesn't discharge): the hold rule
           // applies to it (2026-11-03: 1–34 Wh force_charge quarters in daylight where the hold was ruled out).
           if (a.Mode == InverterModes.force_charge && !holdHere && StoresUnderOnePercent(input, ch, fractions[i])) continue;
           if (a.Mode == InverterModes.grid_only && !held && !holdHere) continue;
           int next = input.NextEnergyWh(wh, ch, dis);
-          float rest = input.GridCostOf(times[i], imp, exp) + DeviationEur(o, ch, dis, normalFlows)
-            + (PlanEvaluation.BandApplies(a.Mode) ? band + floor : floorHeld)
-            + PlanEvaluation.DeliveryUnderFloor(input, a.Mode, Soc.FromWhExact(next, input.BatteryCapacityWh), o)
+          float rest = StepCost(input, o, times[i], a, flows, next, PlanEvaluation.BandApplies(a.Mode) ? band + floor : floorHeld, normalFlows)
             + ValueAt(value[i + 1][LayerAfter(a)], next);
           for (int c = 0; c < layers; c++)
           {
@@ -585,11 +583,11 @@ public static class BatteryDpPlanner
         foreach (var a in actions0)
         {
           if (a.Mode != InverterModes.force_charge || a.Bulk != bulk || a.TargetSocPct <= input.WhToSoc(startEnergy)) continue;
-          var (ch, dis, imp, exp) = Flows(input, a, pv0, load0 + extra0, startEnergy, fractions[0]);
-          if (!holdOk && StoresUnderOnePercent(input, ch, fractions[0])) continue;
-          var (band, floor) = PlanEvaluation.Penalty(input, Soc.FromWhExact(startEnergy, input.BatteryCapacityWh), o, a.Mode, times[0]);
-          float rest = input.GridCostOf(times[0], imp, exp) + DeviationEur(o, ch, dis, normalFlows0) + band + floor
-            + RestAt(0, a, input.NextEnergyWh(startEnergy, ch, dis));
+          var flows = Flows(input, a, pv0, load0 + extra0, startEnergy, fractions[0]);
+          if (!holdOk && StoresUnderOnePercent(input, flows.ch, fractions[0])) continue;
+          int next = input.NextEnergyWh(startEnergy, flows.ch, flows.dis);
+          float rest = StepCost(input, o, times[0], a, flows, next, PenaltyOf(input, o, startEnergy, a.Mode, times[0]), normalFlows0)
+            + RestAt(0, a, next);
           if (rest < bestRest - o.TieEur) (best, bestRest) = (a, rest);
         }
         if (best is { } charge)
@@ -648,13 +646,36 @@ public static class BatteryDpPlanner
       return planned;
     float Rest(Action a)
     {
-      var (ch, dis, imp, exp) = Flows(input, a, pv, totalLoad, energy, fraction);
-      var (band, floor) = PlanEvaluation.Penalty(input, Soc.FromWhExact(energy, input.BatteryCapacityWh), o, a.Mode, time);
-      int next = input.NextEnergyWh(energy, ch, dis);
-      return input.GridCostOf(time, imp, exp) + DeviationEur(o, ch, dis, normalFlows) + band + floor
-        + PlanEvaluation.DeliveryUnderFloor(input, a.Mode, Soc.FromWhExact(next, input.BatteryCapacityWh), o) + restValue(a, next);
+      var flows = Flows(input, a, pv, totalLoad, energy, fraction);
+      int next = input.NextEnergyWh(energy, flows.ch, flows.dis);
+      return StepCost(input, o, time, a, flows, next, PenaltyOf(input, o, energy, a.Mode, time), normalFlows) + restValue(a, next);
     }
     return Rest(keep) <= Rest(planned) + o.KeepModeEur ? keep : planned;
+  }
+
+  /// <summary>
+  /// One quarter's cost in the DP's objective, without the rest of the plan: the grid, the deviation from normal, the
+  /// penalty at its start and a delivery that ends under the floor — the backward pass, the charge-now pick and the
+  /// keep-mode hysteresis price a quarter by it (review 2026-12-18: three copies).
+  /// </summary>
+  /// <param name="input">Simulation input.</param>
+  /// <param name="o">Options.</param>
+  /// <param name="time">The quarter.</param>
+  /// <param name="a">The action.</param>
+  /// <param name="flows">Its flows, Wh.</param>
+  /// <param name="next">Energy at its end, Wh.</param>
+  /// <param name="penalty">Band and floor penalty at its start (<see cref="PenaltyOf"/>).</param>
+  /// <param name="normalFlows">Normal's flows in the quarter (the deviation's reference).</param>
+  private static float StepCost(SimulationInput input, DpOptions o, DateTime time, Action a, (int ch, int dis, int imp, int exp) flows,
+    int next, float penalty, (int ch, int dis, int imp, int exp) normalFlows) =>
+    input.GridCostOf(time, flows.imp, flows.exp) + DeviationEur(o, flows.ch, flows.dis, normalFlows) + penalty
+    + PlanEvaluation.DeliveryUnderFloor(input, a.Mode, Soc.FromWhExact(next, input.BatteryCapacityWh), o);
+
+  /// <summary>The band and floor penalty of a mode at an energy (<see cref="PlanEvaluation.Penalty"/>), €.</summary>
+  private static float PenaltyOf(SimulationInput input, DpOptions o, int energyWh, InverterModes mode, DateTime time)
+  {
+    var (band, floor) = PlanEvaluation.Penalty(input, Soc.FromWhExact(energyWh, input.BatteryCapacityWh), o, mode, time);
+    return band + floor;
   }
 
   /// <summary>

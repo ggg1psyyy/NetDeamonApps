@@ -77,7 +77,7 @@ public static class EnergySimulator
         chargeTargetSocPercent = !input.EnforcePreferredSoc && newMode.ModeReason == ForceChargeReasons.GoingUnderPreferredMinima
           ? PreferredBandTargetSoc(input, slotTime, currentSoc, baseFutureSoC, needToCharge.LatestChargeTime)
           : DeficitChargeTargetSoc(currentSoc, slotTime, endSlot, baseFutureSoC, needToCharge, input,
-              withMargin: BandAllowedAt(input, input.ImportPrices.GetPrice(slotTime)));
+              withMargin: BandAllowedAt(input, slotTime));
       else if (newMode is { Mode: InverterModes.force_charge, ModeReason: ForceChargeReasons.ForcedChargeAtMinimumPrice })
         chargeTargetSocPercent = DailyTargetChargeSoc(input, slotTime, currentSoc, baseFutureSoC) ?? chargeTargetSocPercent;
       // The charge path is chosen when a grid charge starts and kept while it runs.
@@ -208,9 +208,9 @@ public static class EnergySimulator
   /// <summary>Price rank of the current quarter in a window: how many quarters are cheaper (a tie goes to the earlier one) and how many of those are under the price limit.</summary>
   /// <param name="window">Quarter-hourly price entries the charge may use.</param>
   /// <param name="now">Current slot.</param>
-  /// <param name="maxPrice">Price limit.</param>
+  /// <param name="underLimit">Whether a quarter is under the price limit (<see cref="UnderPriceLimit"/>: the price paid).</param>
   /// <returns>The current entry and the counts; null if the window doesn't cover now.</returns>
-  private static (PriceTableEntry Now, int Cheaper, int CheaperUnderMax)? RankNow(List<PriceTableEntry> window, DateTime now, float maxPrice)
+  private static (PriceTableEntry Now, int Cheaper, int CheaperUnderMax)? RankNow(List<PriceTableEntry> window, DateTime now, Func<DateTime, bool> underLimit)
   {
     // Exact boundary comparison: simulation slots are always on quarter-hour boundaries. Runs every
     // slot of every simulation, so it ranks `now` in one pass instead of sorting.
@@ -222,10 +222,18 @@ public static class EnergySimulator
       if (window[i].Price < nowEntry.Price || (window[i].Price == nowEntry.Price && i < nowIndex))
       {
         cheaper++;
-        if (window[i].Price <= maxPrice) cheaperUnderMax++;
+        if (underLimit(window[i].StartTime)) cheaperUnderMax++;
       }
     return (nowEntry, cheaper, cheaperUnderMax);
   }
+
+  /// <summary>Whether a quarter's price paid is under the price limit (<see cref="SimulationInput.ForceChargeMaxPrice"/>) —
+  /// the quarters are ranked by the planning prices (on the load-planning input the market's), the limit is the price
+  /// paid, as in the DP's top-up (review 2026-12-18: the greedy plan bought the market's cheap quarters at a fixed price
+  /// over the limit).</summary>
+  /// <param name="input">Simulation input.</param>
+  /// <param name="t">The quarter.</param>
+  public static bool UnderPriceLimit(SimulationInput input, DateTime t) => input.PaidPriceOrMean(t) <= input.ForceChargeMaxPrice;
 
   /// <summary>
   /// Whether a grid charge to a target charges in the current quarter: it is one of the N cheapest quarters
@@ -295,7 +303,7 @@ public static class EnergySimulator
         || input.DailyTargetDeadline(now) is not { } deadline)
       return null;
     var window = input.QuarterHourlyImportPrices.Where(p => p.EndTime > now && p.StartTime < deadline).ToList();
-    return RankNow(window, now, input.ForceChargeMaxPrice) is { } rank && rank.Now.Price <= input.ForceChargeMaxPrice
+    return RankNow(window, now, t => UnderPriceLimit(input, t)) is { } rank && UnderPriceLimit(input, now)
            && ChargesInCheapestQuarters(input, now, rank.CheaperUnderMax, simulatedSoc, chargeTo, baseFutureSoC, pvWhSlot, totalLoadWhSlot)
       ? new InverterState(InverterModes.force_charge, ForceChargeReasons.ForcedChargeAtMinimumPrice)
       : null;
@@ -383,9 +391,9 @@ public static class EnergySimulator
   /// minimum (not enforced) at any price — <see cref="PreferredBandChargesNow"/> picks its quarters —, the forecast
   /// margin of an enforced floor only under ForceChargeMaxPrice.</summary>
   /// <param name="input">Simulation input.</param>
-  /// <param name="price">Import price of the quarter, €/kWh.</param>
-  public static bool BandAllowedAt(SimulationInput input, float price) =>
-    !input.EnforcePreferredSoc || price <= input.ForceChargeMaxPrice;
+  /// <param name="t">The quarter (its price paid: <see cref="UnderPriceLimit"/>).</param>
+  public static bool BandAllowedAt(SimulationInput input, DateTime t) =>
+    !input.EnforcePreferredSoc || UnderPriceLimit(input, t);
 
   /// <summary>
   /// Whether the preferred minimum is charged in the current quarter: it is one of the cheapest quarters before the
@@ -413,7 +421,7 @@ public static class EnergySimulator
       if (pvWhSlot > totalLoadWhSlot) return false;
       window = day;
     }
-    if (RankNow(window, now, float.MaxValue) is not { } rank) return false;
+    if (RankNow(window, now, _ => true) is not { } rank) return false;
     if (day.Count == 0 || rank.Now.Price > day.Average(p => p.Price)) return false;
     return ChargesInCheapestQuarters(input, now, rank.Cheaper, simulatedSoc, targetSoc, baseFutureSoC, pvWhSlot, totalLoadWhSlot);
   }
@@ -848,7 +856,7 @@ public static class EnergySimulator
       // isn't worth it, since holding the floor with grid_only buys the load at that same price
       // anyway without filling the battery before the cheap quarter.
       bool inWindow = false;
-      if (RankNow(window, now, input.ForceChargeMaxPrice) is { } rank)
+      if (RankNow(window, now, t => UnderPriceLimit(input, t)) is { } rank)
       {
         // Holding the floor bridges the low until PV takes over after it — not today's PV that is
         // already running at midday (live 2026-10-26 13:30: that left one cheap night hour to compare
@@ -856,13 +864,13 @@ public static class EnergySimulator
         // tomorrow's PV and the morning peak).
         inWindow = rank.Cheaper == 0
           && ChargingBeatsHolding(window, upcoming, need, PvTakeoverAfter(need.LatestChargeTime, baseFutureSoC.Keys, input), input);
-        if (!inWindow && rank.Now.Price <= input.ForceChargeMaxPrice)
+        if (!inWindow && UnderPriceLimit(input, now))
           inWindow = ChargesInCheapestQuarters(input, now, rank.CheaperUnderMax, simulatedSoc,
             DeficitChargeTargetSoc(simulatedSoc, now, endSlot, baseFutureSoC, need, input), baseFutureSoC, pvWhSlot, totalLoadWhSlot);
       }
       // Above the price limit only for the floor itself, never for the forecast margin alone (live
       // 2026-10-25 12:15: 35.4 ct for a margin 19 h ahead; an EV drawing the battery triggered it again).
-      bool marginAllowed = BandAllowedAt(input, importPriceNow);
+      bool marginAllowed = BandAllowedAt(input, now);
       bool hardNeed = ComputeNeedToCharge(simulatedSoc, baseFutureSoC, currentMode, input, now, withMargin: false).NeedToCharge;
       if (inWindow && !marginAllowed && !hardNeed)
         inWindow = false;

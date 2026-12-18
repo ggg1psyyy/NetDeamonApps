@@ -212,8 +212,8 @@ prices etc. were the plain mean of a period's state changes, so a sensor that re
 to its busy phases — a SoC at 20 % for 54 minutes and charging in the last 6 (a reading every minute)
 averaged 43 % instead of ~22 %. Rows before that date are plain means; models that fit on long history
 (`WeatherLoadPrediction`, 400 days) mix both. Energies are counter increases either way (unchanged),
-now rounded to Wh instead of truncated. One state parser for every column (`DataLogger.Number`: NaN/∞
-rejected like the old regex did).
+now rounded to Wh instead of truncated. One state parser for every column (`DataLogger.Number`, since 2026-12-18 `HaState.Number` in Common for
+every app: NaN/∞ rejected like the old regex did).
 
 **DataLogger prices from PVControl since 2026-11-17 (schema v10).** `priceenergyimport` was read from the EPEX
 entities directly — the raw market price, netto — while `priceenergyexport` came from PVControl (the feed-in price
@@ -2072,4 +2072,12 @@ a substitute for their mode forgot.
   export off (a price fact) for every mode, charging off only in the greedy's own mode (`DpSteering.FlagsFor`). After a
   restart the planners continued from the published mode — also a live substitute (the floor hold, no prices);
   `plan_mode`/`plan_reason` now carry the plan's own mode.
+- **One parser, one budget, one step cost.** An HA state was parsed as a number about eight times, some copies took
+  "NaN" (a sensor's dropout value) as one — now `HaState` in Common (`TryGetStateValue<float>` rejects it too); the EV's
+  energy counter reads through `CounterReader` like the other counters. The import cap's quarter budget was written
+  twice, `MonthPeakTracker.Restore` repeated `Observe`; without an import counter a shave restored after a restart never
+  ended. The DP priced a quarter in three copies (backward pass, charge-now pick, keep-mode) — `StepCost`. The price
+  limit is checked against the price paid in both planners (`SimulationInput.PaidPriceOrMean`,
+  `EnergySimulator.UnderPriceLimit`): on the load-planning input (the market's prices place the loads under the fixed
+  tariff) both bought the top-up in the market's cheap quarters at a fixed price over the limit.
 

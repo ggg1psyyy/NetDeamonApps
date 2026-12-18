@@ -197,7 +197,7 @@ namespace NetDeamon.apps.PVControl
           _forceChargeEntity.TryGetJsonAttribute("armed_at", out var at) && at.ValueKind == System.Text.Json.JsonValueKind.String ? at.GetString() : null,
           _forceChargeEntity.EntityState?.LastChanged?.ToLocalTime(), DateTime.Now) : null;
       }
-      if (Managers.SchedulableLoadRuntime.TryParseReadyBy(_topUpReadyByEntity.State, out var topUpReadyBy))
+      if (HaState.TryParseTime(_topUpReadyByEntity.State, out var topUpReadyBy))
         _house.TopUpReadyBy = topUpReadyBy;
       if (_overrideModeEntity.TryGetStateValue(out InverterModes mode))
         _house.OverrideMode = mode;
@@ -404,7 +404,7 @@ namespace NetDeamon.apps.PVControl
         await PVCC_EntityManager.SetStateAsync(entity.EntityId, armed ? "ON" : "OFF");
         await PVCC_EntityManager.SetAttributesAsync(entity.EntityId, new { armed_at = _house.TopUpArmedAt?.ToISO8601() });   // read back after a restart
       }
-      if (entity.EntityId == _topUpReadyByEntity.EntityId && Managers.SchedulableLoadRuntime.TryParseReadyBy(newState, out var readyBy))
+      if (entity.EntityId == _topUpReadyByEntity.EntityId && HaState.TryParseTime(newState, out var readyBy))
       {
         _house.TopUpReadyBy = readyBy;
         PVCC_Logger.LogInformation("Battery top-up ready-by changed: {Time}", readyBy.ToString("HH:mm", CultureInfo.InvariantCulture));
@@ -417,7 +417,7 @@ namespace NetDeamon.apps.PVControl
       }
       if (entity.EntityId == _forceChargeMaxPriceEntity.EntityId && entity.State is not null)
       {
-        if (float.TryParse(newState, System.Globalization.NumberStyles.Any, CultureInfo.InvariantCulture, out float value))
+        if ((float?)HaState.Number(newState) is { } value)
           _house.Prices.ForceChargeMaxPrice = value * _forceChargeMaxPriceEntity.GetUnitMultiplicator();
         await PVCC_EntityManager.SetStateAsync(entity.EntityId, ((float)Math.Round(_house.Prices.ForceChargeMaxPrice / _forceChargeMaxPriceEntity.GetUnitMultiplicator(), 2)).ToString(CultureInfo.InvariantCulture));
       }
@@ -442,7 +442,7 @@ namespace NetDeamon.apps.PVControl
         }
         if (load.TargetLevelEntity is not null && entity.EntityId == load.TargetLevelEntity.EntityId)
         {
-          if (float.TryParse(newState, System.Globalization.NumberStyles.Any, CultureInfo.InvariantCulture, out float tl))
+          if ((float?)HaState.Number(newState) is { } tl)
           {
             PVCC_Logger.LogInformation("Load target level changed: {load} → {level}", load.Config.Name, tl);
             await PVCC_EntityManager.SetStateAsync(entity.EntityId, tl.ToString(CultureInfo.InvariantCulture));
@@ -451,7 +451,7 @@ namespace NetDeamon.apps.PVControl
         if (load.ReadyByEntity is not null && entity.EntityId == load.ReadyByEntity.EntityId)
         {
           // Echo a valid time in HA's HH:mm:ss format; an unparsable value keeps the old one.
-          if (Managers.SchedulableLoadRuntime.TryParseReadyBy(newState, out var t))
+          if (HaState.TryParseTime(newState, out var t))
           {
             var echoed = t.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
             PVCC_Logger.LogInformation("Load ready-by changed: {load} → {time}", load.Config.Name, echoed);
@@ -460,14 +460,14 @@ namespace NetDeamon.apps.PVControl
         }
         // Hand-set learned values: take them as the new starting point for further learning.
         if (load.EnergyPerLevelEntity is not null && entity.EntityId == load.EnergyPerLevelEntity.EntityId
-            && float.TryParse(newState, NumberStyles.Any, CultureInfo.InvariantCulture, out float perLevel) && perLevel > 0)
+            && (float?)HaState.Number(newState) is { } perLevel && perLevel > 0)
         {
           load.EnergyPerLevelKwh = perLevel;
           load.EnergyLearner.Reset();
           await PVCC_EntityManager.SetStateAsync(entity.EntityId, perLevel.ToString("F3", CultureInfo.InvariantCulture));
         }
         if (load.ChargePowerEntity is not null && entity.EntityId == load.ChargePowerEntity.EntityId
-            && float.TryParse(newState, NumberStyles.Any, CultureInfo.InvariantCulture, out float power) && power > 0)
+            && (float?)HaState.Number(newState) is { } power && power > 0)
         {
           load.LearnedPower = Math.Round(power);
           await PVCC_EntityManager.SetStateAsync(entity.EntityId, load.LearnedPowerW.ToString(CultureInfo.InvariantCulture));
@@ -969,8 +969,6 @@ namespace NetDeamon.apps.PVControl
       return command;
     }
 
-    /// <summary>The floor PVControl sends with the mode, %: the hard floor (the preferred minimum when enforced).</summary>
-
     /// <summary>
     /// The battery's part of the import cap: the shave setpoint a direct command discharges and the import limit the loops
     /// shave above — only what the quarter's mean needs, down to the absolute minimum (the cap matters more than the
@@ -1248,7 +1246,8 @@ namespace NetDeamon.apps.PVControl
       if (PVCC_Config.TotalImportEnergyEntities.Count == 0)
       {
         // Without a counter the guard is blind: no limit (not the default decision's 0 A); the health check reports it.
-        _importCap = new ImportCap.GuardDecision(PVCC_Config.MaxBatteryChargePower, false, int.MaxValue, int.MaxValue, 0, "no import counter configured");
+        _importCap = ImportCap.ImportCapGuard.Unlimited(PVCC_Config.MaxBatteryChargePower, "no import counter configured");
+        UpdateShave(now);   // a shave restored from before the restart winds down (no need without a counter)
         return;
       }
       if (_quarterImport.Update(now, ReadImportCounters()) is { } finished)
@@ -1275,7 +1274,7 @@ namespace NetDeamon.apps.PVControl
       int? gridW = Held(_gridReading), houseW = Held(_houseReading), pvW = Held(_pvReading);
       string? blind = ImportCap.ImportCapGuard.MissingReadings(("grid", gridW), ("house load", houseW), ("PV", pvW));
       _importCap = PVCC_Config.MaxGridImportW <= 0
-        ? new ImportCap.GuardDecision(maxA, false, int.MaxValue, int.MaxValue, 0, "import cap off")
+        ? ImportCap.ImportCapGuard.Unlimited(maxA, "import cap off")
         : blind is not null ? ImportCap.ImportCapGuard.Blind(_importCap, blind, maxA)
         : ImportCap.ImportCapGuard.Decide(new ImportCap.GuardInput(
             CapW: PVCC_Config.MaxGridImportW,

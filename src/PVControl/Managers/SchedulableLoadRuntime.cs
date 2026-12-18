@@ -54,8 +54,8 @@ namespace NetDeamon.apps.PVControl.Managers
     /// <summary>Accumulating total import cost for this load (€ brutto). Null when ActualPowerEntity is not configured.</summary>
     public Entity? TotalCostEurEntity { get; set; }
 
-    /// <summary>Last value of ActualEnergyEntity (kWh), used to compute the delta on each state change.</summary>
-    public float LastEnergySum { get; set; }
+    /// <summary>The load's energy counter, read one reading at a time (<see cref="CounterReader"/>: resets and glitches as every counter).</summary>
+    public CounterReader EnergyCounter { get; } = new();
 
     /// <summary>Running power average. Set by HouseEnergy when ActualPowerEntity is configured.</summary>
     public RunningIntAverage? PowerAverage { get; internal set; }
@@ -96,14 +96,8 @@ namespace NetDeamon.apps.PVControl.Managers
     public TimeOnly? ReadyByTime =>
       ReadyByEntity is not null && EnforceReadyByEntity is not null
       && EnforceReadyByEntity.TryGetStateValue(out bool enforced) && enforced
-      && TryParseReadyBy(ReadyByEntity.State, out var t) ? t : null;
+      && HaState.TryParseTime(ReadyByEntity.State, out var t) ? t : null;
 
-    /// <summary>Parses a ready-by time in HA's formats (H:mm, HH:mm, with or without seconds).</summary>
-    /// <param name="text">Time text.</param>
-    /// <param name="time">The time; default on failure.</param>
-    /// <returns>False if the text is no time.</returns>
-    public static bool TryParseReadyBy(string? text, out TimeOnly time) =>
-      TimeOnly.TryParseExact(text?.Trim(), ["H:mm", "HH:mm", "H:mm:ss", "HH:mm:ss"], CultureInfo.InvariantCulture, DateTimeStyles.None, out time);
 
 
     /// <summary>Current level read from the HA sensor entity (SoC %, temperature °C, …).</summary>

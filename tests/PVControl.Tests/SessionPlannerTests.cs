@@ -375,7 +375,7 @@ public class SessionPlannerTests : TestBase
   [InlineData(null, false, 0, 0)]
   public void ReadyBy_Parse(string? text, bool ok, int h, int m)
   {
-    Assert.Equal(ok, NetDeamon.apps.PVControl.Managers.SchedulableLoadRuntime.TryParseReadyBy(text, out var t));
+    Assert.Equal(ok, NetDeamon.apps.HaState.TryParseTime(text, out var t));
     if (ok) Assert.Equal(new TimeOnly(h, m), t);
   }
 

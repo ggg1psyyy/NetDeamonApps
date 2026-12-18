@@ -1,3 +1,5 @@
+using NetDaemon.HassModel;
+using NetDaemon.HassModel.Entities;
 using NetDeamon.apps;
 using Xunit;
 
@@ -6,7 +8,7 @@ namespace NetDeamonApps.Tests;
 /// <summary>
 /// Tests for GetUnitMultiplicator's string-parsing overload — the SI-prefix lookup that
 /// converts a unit_of_measurement string (kWh, MWh, ct, etc.) to a base-unit multiplier.
-/// The (Entity) overload isn't tested here since Entity requires a live IHaContext.
+/// The (Entity) overload isn't tested here since Entity requires a live IHaContext. TryGetStateValue: with a one-state context.
 /// </summary>
 public class ExtensionsTests
 {
@@ -111,4 +113,29 @@ public class ParseExtensionsTests
   [InlineData(null, -1)]
   public void TimeOfDayOr_ATimeOfDay_ElseTheFallback(string? text, double hours) =>
     Assert.Equal(hours < 0 ? TimeSpan.FromMinutes(1) : TimeSpan.FromHours(hours), Extensions.TimeOfDayOr(text, TimeSpan.FromMinutes(1)));
+
+  [Theory]
+  [InlineData("21.5", true)]
+  [InlineData("NaN", false)]       // a sensor's dropout value: no number (review 2026-12-18)
+  [InlineData("Infinity", false)]
+  [InlineData("unavailable", false)]
+  public void TryGetStateValue_Float_FiniteOnly(string state, bool ok)
+  {
+    var entity = new Entity(new OneState(state), "sensor.x");
+    Assert.Equal(ok, entity.TryGetStateValue(out float _, numericalGetBaseValue: false));
+  }
+
+  /// <summary>An HA context with one state for every entity (an Entity reads its state through it).</summary>
+  sealed class OneState(string state) : IHaContext
+  {
+    public EntityState? GetState(string entityId) => new() { EntityId = entityId, State = state };
+    public IObservable<Event> Events => throw new NotSupportedException();
+    public IObservable<StateChange> StateAllChanges() => throw new NotSupportedException();
+    public IReadOnlyList<Entity> GetAllEntities() => [];
+    public void CallService(string domain, string service, ServiceTarget? target = null, object? data = null) { }
+    public Task<System.Text.Json.JsonElement?> CallServiceWithResponseAsync(string domain, string service, ServiceTarget? target = null, object? data = null) => Task.FromResult<System.Text.Json.JsonElement?>(null);
+    public Area? GetAreaFromEntityId(string entityId) => null;
+    public EntityRegistration? GetEntityRegistration(string entityId) => null;
+    public void SendEvent(string eventType, object? data = null) { }
+  }
 }

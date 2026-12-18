@@ -70,7 +70,7 @@ public class RunningTotalsTests : IDisposable
   [InlineData("None")]
   [InlineData(null)]
   [InlineData("")]
-  public void NotANumber_NeverASeed(string? state) => Assert.Null(TotalStore.Parse(state));
+  public void NotANumber_NeverASeed(string? state) => Assert.Null(NetDeamon.apps.HaState.Number(state));
 
   [Fact]
   public void NoFile_HAsNumberSeeds()

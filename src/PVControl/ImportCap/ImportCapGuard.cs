@@ -133,9 +133,17 @@ public static class ImportCapGuard
   {
     string reason = $"{missing} unavailable — extra loads paused";
     return last.Reason is null
-      ? new GuardDecision(maxA, true, int.MaxValue, int.MaxValue, 0, reason)
+      ? Unlimited(maxA, reason, pause: true)
       : last with { PauseExtraLoads = true, Reason = reason, ShaveNeedW = 0, ShaveLimitW = int.MaxValue, NetDemandW = 0 };   // no shave from an old picture
   }
+
+  /// <summary>A decision without a limit: the battery's highest current, no headroom bound, no shaving (the cap off, no
+  /// counter, blind before any decision).</summary>
+  /// <param name="maxA">The battery's highest charge current.</param>
+  /// <param name="reason">Why.</param>
+  /// <param name="pause">Whether the extra loads pause.</param>
+  public static GuardDecision Unlimited(double maxA, string reason, bool pause = false) =>
+    new(maxA, pause, int.MaxValue, int.MaxValue, 0, reason);
 
   /// <summary>The decision of this cycle.</summary>
   /// <param name="g">Live inputs.</param>
@@ -148,10 +156,15 @@ public static class ImportCapGuard
     double imported = plausible ? g.ImportedWh!.Value : estimate;
     double projectedKw = Energy.SlotW(imported + Energy.Wh(g.GridImportW, TimeSpan.FromSeconds(remaining))) / 1000;
 
+    // The quarter's import still allowed once a change takes effect after the reaction time, Wh — one budget for the
+    // charge limit (the inverter's reaction) and the shaving (the battery's).
+    double BudgetWh(double reactionSeconds) =>
+      Energy.Wh(g.CapW, TimeSpan.FromMinutes(TimeRange.SlotMinutes)) - imported - Energy.Wh(g.GridImportW, TimeSpan.FromSeconds(reactionSeconds));
+
     // Mean import allowed once a change takes effect.
     double reaction = Math.Min(g.ReactionSeconds, remaining);
     double effective = remaining - reaction;
-    double budgetWh = Energy.Wh(g.CapW, TimeSpan.FromMinutes(TimeRange.SlotMinutes)) - imported - Energy.Wh(g.GridImportW, TimeSpan.FromSeconds(reaction));
+    double budgetWh = BudgetWh(reaction);
     double allowedW = effective >= MinEffectSeconds ? Math.Min(g.CapW, budgetWh * 3600 / effective) : g.CapW;
 
     // What the battery may take: the cap less the house's own net draw and the extra loads. The extra loads count what
@@ -176,7 +189,7 @@ public static class ImportCapGuard
     // mean really needs is discharged. At the end of the quarter the next one starts with the full cap.
     double shaveReaction = Math.Min(ShaveReactionSeconds, remaining);
     double shaveEffective = remaining - shaveReaction;
-    double shaveBudgetWh = Energy.Wh(g.CapW, TimeSpan.FromMinutes(TimeRange.SlotMinutes)) - imported - Energy.Wh(g.GridImportW, TimeSpan.FromSeconds(shaveReaction));
+    double shaveBudgetWh = BudgetWh(shaveReaction);
     int shaveLimitW = shaveEffective >= MinEffectSeconds
       ? (int)Math.Clamp(shaveBudgetWh * 3600 / shaveEffective, 0, MaxShaveLimitW)
       : g.CapW;

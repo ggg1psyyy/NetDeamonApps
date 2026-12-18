@@ -97,6 +97,27 @@ public class DataLoggerOperationTests
   }
 
   [Fact]
+  public void ColumnMigrations_InVersionOrder_EveryStepsColumns_FromV5()
+  {
+    // One loop over the table (review 2026-12-18): each step after the one before, none empty — a static initializer
+    // ahead of its arrays would have left them null.
+    var versions = DataLogger.ColumnMigrations.Select(m => m.Version).ToArray();
+    Assert.Equal(Enumerable.Range(6, versions.Length), versions);
+    Assert.All(DataLogger.ColumnMigrations, m => Assert.NotEmpty(m.Columns));
+    using var con = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+    con.Open();
+    var c = con.CreateCommand();
+    c.CommandText = "CREATE TABLE hourly (timestamp TEXT)";
+    c.ExecuteNonQuery();
+    foreach (var m in DataLogger.ColumnMigrations)
+    {
+      c.CommandText = DataLogger.AddColumnsSql("hourly", m.Columns, Columns(c, "hourly").ToHashSet());
+      if (c.CommandText.Length > 0) c.ExecuteNonQuery();
+    }
+    Assert.Equal(1 + DataLogger.ColumnMigrations.Sum(m => m.Columns.Length), Columns(c, "hourly").Length);
+  }
+
+  [Fact]
   public void PeriodValue_Diff_ACostCounter_RestartGlitchSkipped()
   {
     // PVControl's € counters (sum_import_cost_brutto) never reset; at a restart the sensor can read 0 for a moment
@@ -202,5 +223,5 @@ public class DataLoggerOperationTests
   [InlineData("Infinity", null)]
   [InlineData(null, null)]
   public void Number_OneParserForEveryColumn(string? state, double? expected) =>
-    Assert.Equal(expected, DataLogger.Number(state));
+    Assert.Equal(expected, HaState.Number(state));
 }

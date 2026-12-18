@@ -43,7 +43,7 @@ namespace PVControl
       {
         if (PriceEnergyImportEntities is null) return null;
         foreach (var entity in PriceEnergyImportEntities)
-          if (float.TryParse(entity.State, NumberStyles.Any, CultureInfo.InvariantCulture, out _))
+          if (HaState.Number(entity.State) is not null)
             return entity;
         return null;
       }
@@ -68,7 +68,7 @@ namespace PVControl
         if (PriceEnergyExportFixed) return PriceEnergyExportFixedEntity;
         if (PriceEnergyExportEntities is null) return null;
         foreach (var entity in PriceEnergyExportEntities)
-          if (float.TryParse(entity.State, NumberStyles.Any, CultureInfo.InvariantCulture, out _))
+          if (HaState.Number(entity.State) is not null)
             return entity;
         return null;
       }
@@ -479,7 +479,7 @@ namespace PVControl
       var sources = new List<List<(DateTime, double)>?>();
       foreach (var entity in _config.ImportTotalEntities)
         sources.Add((await GetStateHistoryAsync(entity, from, to))?
-          .Select(s => (Time: Utc(s), Kwh: Number(s.State))).Where(r => r.Kwh is not null).Select(r => (r.Time, r.Kwh!.Value)).ToList());
+          .Select(s => (Time: Utc(s), Kwh: HaState.Number(s.State))).Where(r => r.Kwh is not null).Select(r => (r.Time, r.Kwh!.Value)).ToList());
       int used = NetDeamon.apps.PVControl.ImportCap.PriorityCounter.FirstWorking(sources
         .Select(r => r is { Count: > 0 } ? (double?)Energy.CounterIncrease(r.Select(x => (float)x.Item2).ToList()) : null).ToList());
       return used >= 0 && MaxQuarterKw(sources[used]!, from, to.AddSeconds(1)) is { } kw ? Math.Round(kw, 3) : null;
@@ -517,7 +517,7 @@ namespace PVControl
     private async Task<OperationValues> GetOperationValuesAsync(DateTime from, DateTime to)
     {
       Task<List<SensorData>?> History(Entity? entity, bool attributes = false) => GetStateHistoryAsync(entity, from, to, attributes);
-      static List<(DateTime, double?)> Numbers(List<SensorData> h) => h.Select(s => (Utc(s), Number(s.State))).ToList();
+      static List<(DateTime, double?)> Numbers(List<SensorData> h) => h.Select(s => (Utc(s), HaState.Number(s.State))).ToList();
       static string? Attribute(SensorData s, string name) =>
         s.Attributes is JsonElement { ValueKind: JsonValueKind.Object } a && a.TryGetProperty(name, out var p)
           ? p.ValueKind == JsonValueKind.String ? p.GetString() : p.ToString()
@@ -545,7 +545,7 @@ namespace PVControl
         roomsHeating = roomHistories.Sum(h => MinutesInState(h.Select(s => (Utc(s), Attribute(s, "hvac_action") ?? "")).ToList(), from, to, a => a == "heating")) / periodMinutes;
         var setpoints = roomHistories
           .Select(h => StepFunction.TimeWeightedAverage(h.Select(s => (Utc(s),
-            Number(Attribute(s, "temperature")))).ToList(), from, to))
+            HaState.Number(Attribute(s, "temperature")))).ToList(), from, to))
           .Where(v => v is not null).Select(v => v!.Value).ToList();
         roomSetpoint = setpoints.Count > 0 ? setpoints.Average() : null;
       }
@@ -670,10 +670,6 @@ namespace PVControl
         : (float?)StepFunction.TimeWeightedAverage(readings, from, to);
     }
 
-    /// <summary>A state as a number; null if it isn't one (unknown, unavailable, text, NaN/∞ — a sensor's dropout value would poison a mean or a counter).</summary>
-    /// <param name="state">The state.</param>
-    public static double? Number(string? state) =>
-      double.TryParse(state, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) && double.IsFinite(v) ? v : null;
 
     /// <summary>A kWh value in whole Wh, rounded (truncating made 101.3 kWh × 1000 = 101299).</summary>
     /// <param name="kwh">kWh; null = unknown.</param>
@@ -689,7 +685,7 @@ namespace PVControl
     {
       var history = await GetStateHistoryAsync(entity, historyStart, historyEnd);
       return new Tuple<string, float?>(entity.EntityId,
-        history is null ? null : PeriodValue(history.Select(s => (Utc(s), Number(s.State))).ToList(), op, historyStart, historyEnd));
+        history is null ? null : PeriodValue(history.Select(s => (Utc(s), HaState.Number(s.State))).ToList(), op, historyStart, historyEnd));
     }
     /// <summary>Creates the tables or migrates them to the current schema version.</summary>
     private async Task InitializeDB()
@@ -721,62 +717,18 @@ namespace PVControl
         _logger.LogInformation("DataLogger DB migrated to v5: duplicates removed, unique timestamp index added ({rows} rows changed)", removed);
         await SqliteSchema.SetVersionAsync(con, 5);
       }
-      if (actualDBVersion < 6)
-      {
-        // Only the missing columns: an interrupted migration (columns added, version not saved)
-        // must not fail with "duplicate column" on the next start and stop all logging.
-        foreach (var table in new[] { "hourly", "daily" })
-        {
-          string sql = AddColumnsSql(table, OperationColumns, await SqliteSchema.ColumnsAsync(con, table));
-          if (sql.Length > 0)
-            await SqliteSchema.ExecuteAsync(con, sql);
-        }
-        _logger.LogInformation("DataLogger DB migrated to v6: heat pump operation and house state columns added");
-        await SqliteSchema.SetVersionAsync(con, 6);
-      }
-      if (actualDBVersion < 7)
+      // v6…: added columns only — only the missing ones: an interrupted migration (columns added, version not saved)
+      // must not fail with "duplicate column" on the next start and stop all logging.
+      foreach (var (version, columns, what) in ColumnMigrations.Where(m => actualDBVersion < m.Version))
       {
         foreach (var table in new[] { "hourly", "daily" })
         {
-          string sql = AddColumnsSql(table, HeatColumns, await SqliteSchema.ColumnsAsync(con, table));
+          string sql = AddColumnsSql(table, columns, await SqliteSchema.ColumnsAsync(con, table));
           if (sql.Length > 0)
             await SqliteSchema.ExecuteAsync(con, sql);
         }
-        _logger.LogInformation("DataLogger DB migrated to v7: heat pump heat and electricity per mode added");
-        await SqliteSchema.SetVersionAsync(con, 7);
-      }
-      if (actualDBVersion < 8)
-      {
-        foreach (var table in new[] { "hourly", "daily" })
-        {
-          string sql = AddColumnsSql(table, ImportPeakColumns, await SqliteSchema.ColumnsAsync(con, table));
-          if (sql.Length > 0)
-            await SqliteSchema.ExecuteAsync(con, sql);
-        }
-        _logger.LogInformation("DataLogger DB migrated to v8: highest 15-min import added");
-        await SqliteSchema.SetVersionAsync(con, 8);
-      }
-      if (actualDBVersion < 9)
-      {
-        foreach (var table in new[] { "hourly", "daily" })
-        {
-          string sql = AddColumnsSql(table, ControlColumns, await SqliteSchema.ColumnsAsync(con, table));
-          if (sql.Length > 0)
-            await SqliteSchema.ExecuteAsync(con, sql);
-        }
-        _logger.LogInformation("DataLogger DB migrated to v9: PVControl mode and inverter EEPROM writes added");
-        await SqliteSchema.SetVersionAsync(con, 9);
-      }
-      if (actualDBVersion < 10)
-      {
-        foreach (var table in new[] { "hourly", "daily" })
-        {
-          string sql = AddColumnsSql(table, PaidColumns, await SqliteSchema.ColumnsAsync(con, table));
-          if (sql.Length > 0)
-            await SqliteSchema.ExecuteAsync(con, sql);
-        }
-        _logger.LogInformation("DataLogger DB migrated to v10: import price paid, import cost and export earnings added");
-        await SqliteSchema.SetVersionAsync(con, 10);
+        _logger.LogInformation("DataLogger DB migrated to v{Version}: {What} added", version, what);
+        await SqliteSchema.SetVersionAsync(con, version);
       }
       await con.CloseAsync();
     }
@@ -809,6 +761,16 @@ namespace PVControl
     /// <summary>v10: the import price paid (brutto, by tariff, €/kWh, time-weighted mean) and the period's import cost
     /// and export earnings (€, counter increases) — next to <c>priceenergyimport</c>, the market price netto.</summary>
     public static readonly string[] PaidColumns = ["priceimportpaid REAL", "importcost REAL", "exportearnings REAL"];
+
+    /// <summary>The migrations that add columns to both tables, in version order (one loop: review 2026-12-18, five copies).</summary>
+    public static readonly (int Version, string[] Columns, string What)[] ColumnMigrations =
+    [
+      (6, OperationColumns, "heat pump operation and house state columns"),
+      (7, HeatColumns, "heat pump heat and electricity per mode"),
+      (8, ImportPeakColumns, "highest 15-min import"),
+      (9, ControlColumns, "PVControl mode and inverter EEPROM writes"),
+      (10, PaidColumns, "import price paid, import cost and export earnings"),
+    ];
 
     /// <summary>ALTER TABLE statements for the columns a table doesn't have yet (a migration step may run again after an interruption).</summary>
     /// <param name="table">Table name.</param>

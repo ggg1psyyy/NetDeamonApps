@@ -120,7 +120,7 @@ public sealed class TotalStore
     lock (_lock)
     {
       if (total.Known) return true;
-      if (Parse(haState) is { } ha && total.InRange(ha))
+      if (HaState.Number(haState) is { } ha && total.InRange(ha))
         return total.Seed(ha);
       if (FileExisted || Settled)
         return total.Seed(0);
@@ -128,10 +128,6 @@ public sealed class TotalStore
     }
   }
 
-  /// <summary>A state as a number; null for unknown, unavailable, None or text.</summary>
-  /// <param name="state">The state.</param>
-  public static double? Parse(string? state) =>
-    double.TryParse(state, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) && double.IsFinite(v) ? v : null;
 
   /// <summary>The value as published to HA.</summary>
   /// <param name="v">The value.</param>

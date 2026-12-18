@@ -168,4 +168,27 @@ public class CalculationsTests
     Assert.Equal(0.1f, c.Next(0.1f), 4);   // another reading still down: the reset, everything since it
     Assert.Equal(0.2f, c.Next(0.3f), 4);
   }
+
+  // ── HaState ──────────────────────────────────────────────────────────────────────────
+
+  [Theory]
+  [InlineData("21.5", 21.5)]
+  [InlineData("-3", -3.0)]
+  [InlineData("NaN", null)]          // some copies took it (HeatingTest: the level, the tank fit)
+  [InlineData("inf", null)]
+  [InlineData("unavailable", null)]
+  [InlineData(null, null)]
+  public void HaState_Number_FiniteOnly(string? state, double? expected) => Assert.Equal(expected, HaState.Number(state));
+
+  [Fact]
+  public void HaState_OnOffAndTime()
+  {
+    Assert.True(HaState.OnOff("ON"));
+    Assert.False(HaState.OnOff("off"));
+    Assert.Null(HaState.OnOff("unknown"));
+    Assert.True(HaState.TryParseTime(" 7:05 ", out var t));
+    Assert.Equal(new TimeOnly(7, 5), t);
+    Assert.True(HaState.TryParseTime("22:30:00", out t));
+    Assert.False(HaState.TryParseTime("later", out _));
+  }
 }
