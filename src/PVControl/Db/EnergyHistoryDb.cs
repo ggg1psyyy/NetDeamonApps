@@ -34,7 +34,6 @@ namespace PVControl
 
 		partial void InitDataContext();
 
-		public ITable<Daily>  Dailies  => this.GetTable<Daily>();
 		public ITable<Hourly> Hourlies => this.GetTable<Hourly>();
 	}
 }

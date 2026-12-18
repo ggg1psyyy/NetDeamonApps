@@ -250,7 +250,7 @@ Load uses only the near-term ramp (no day-scale — load follows historical patt
 **Why — quarter-boundary jumps and noise (2026-10-22).** A NeedToCharge grid charge stopped at
 14:12 started again at 14:15:15: the trough moved ~5 % across a quarter boundary, more than the
 5 % hysteresis band of the time. Two causes:
-- The simulation starts with the running quarter (`RoundToNearestQuarterHour` floors) and
+- The simulation starts with the running quarter (`FloorToQuarterHour` floors) and
   simulated it in full from the current SoC — 12 min into a quarter with ~2 kW PV surplus that's
   ~+4 % SoC that had already flowed, gone at the next boundary. Now the running slot only counts
   its rest (`SimulationInput.SlotFraction`, in the slot loop and the baseline trajectory alike).
@@ -2080,4 +2080,10 @@ a substitute for their mode forgot.
   limit is checked against the price paid in both planners (`SimulationInput.PaidPriceOrMean`,
   `EnergySimulator.UnderPriceLimit`): on the load-planning input (the market's prices place the loads under the fixed
   tariff) both bought the top-up in the market's cheap quarters at a fixed price over the limit.
+- **Names and leftovers.** `MaxBatteryChargePower` held amps (`MaxBatteryChargeA`; the YAML key keeps its misspelling
+  `MaxBatteryChargeCurrrentValue` — a renamed key falls back silently), `RoundToNearestQuarterHour` floored
+  (`FloorToQuarterHour`), the default inverter efficiency was 0.9 against the measured 0.95, a load's energy to its target
+  was truncated (299 Wh for 0.3 kWh). Four DP options no one changed are constants. The DP ran on a replan request only
+  for a user change; every request now runs it (`HouseEnergy.ReplanRequested`), the top-up's end requests one. Removed:
+  the unused `daily` mapping and three light helpers.
 

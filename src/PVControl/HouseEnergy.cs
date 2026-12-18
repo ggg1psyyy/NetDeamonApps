@@ -474,7 +474,7 @@ namespace NetDeamon.apps.PVControl
         AbsoluteMinSocPercent = Battery.AbsoluteMinimalSoC,
         PreferredMinSocPercent = Battery.PreferredMinimalSoC,
         EnforcePreferredSoc = Battery.EnforcePreferredSoC,
-        MaxChargePowerAmps = PVCC_Config.MaxBatteryChargePower,
+        MaxChargePowerAmps = PVCC_Config.MaxBatteryChargeA,
         InverterEfficiency = Battery.InverterEfficiency,
         // Unpublished hours (tomorrow before ~13:00): estimated from the day before, so plans see
         // tomorrow's daily pattern instead of nothing (scans) or the flat mean (cost comparisons).
@@ -569,7 +569,7 @@ namespace NetDeamon.apps.PVControl
       var fullSoC = new Dictionary<DateTime, int>();
       fullSoC.ClearAndCreateEmptyPredictionData(now); // fills today 00:00 → tomorrow 23:45 with 0s
 
-      var startSlot = now.RoundToNearestQuarterHour();
+      var startSlot = now.FloorToQuarterHour();
       foreach (var slot in _simulationResult.Slots)
         if (fullSoC.ContainsKey(slot.Time))
           fullSoC[slot.Time] = slot.SoC;
@@ -712,7 +712,7 @@ namespace NetDeamon.apps.PVControl
       public void Run()
       {
         now = baseInput.StartTime;   // the plan's time (see FindLoadWindow)
-        currentSlot = now.RoundToNearestQuarterHour();
+        currentSlot = now.FloorToQuarterHour();
         wasActive = load.ChargeNow;
         // Last cycle's final result. Rulesets lower in the climb may SetResult before the latch or
         // the PriorityPlus scan run (e.g. Optimal's "scheduled tomorrow" outside PV hours), so
@@ -1380,7 +1380,7 @@ namespace NetDeamon.apps.PVControl
     {
       if (_simulationResult is null || _simulationResult.Slots.Count == 0) return null;
       var timeline = SteeringTimeline;
-      return (timeline.FirstOrDefault(s => s.Time == now.RoundToNearestQuarterHour()) ?? timeline[0]).State;
+      return (timeline.FirstOrDefault(s => s.Time == now.FloorToQuarterHour()) ?? timeline[0]).State;
     }
 
     /// <summary>
@@ -1573,13 +1573,19 @@ namespace NetDeamon.apps.PVControl
         ? load.SessionStartTime is { } s && (now - s).TotalMinutes < load.Config.MinWindowMinutes
         : SchedulableLoadRuntime.OffLatchUntil(load.SessionStopTime, load.Config.MinOffMinutes, now, true) is not null;
 
-    /// <summary>Makes every schedulable load search its window again on the next cycle.</summary>
+    /// <summary>Makes every schedulable load search its window again on the next cycle, and the DP plan at once
+    /// (<see cref="ReplanRequested"/>) — one trigger for every planner (review 2026-12-18: new prices, a tariff switch, the
+    /// house load off its forecast replanned only the loads; the DP waited up to its interval).</summary>
     /// <param name="reason">Why (shown as the plan reason).</param>
     public void RequestReplan(string reason)
     {
       foreach (var load in SchedulableLoads)
         load.RequestReplan(reason);
       WarmWater?.RequestReplan(reason);
+      ReplanRequested?.Invoke(reason);
     }
+
+    /// <summary>Called on every <see cref="RequestReplan"/> (PVControl: the DP runs right after the cycle).</summary>
+    public Action<string>? ReplanRequested { get; set; }
   }
 }

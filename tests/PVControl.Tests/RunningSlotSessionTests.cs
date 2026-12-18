@@ -55,7 +55,7 @@ public class RunningSlotSessionTests
     var baseline = EnergySimulator.Simulate(input);
     var ev = new ExtraLoad { Name = "EV", Priority = 10, PowerW = 1938 };
     SimulationResult Run(DateTime s, DateTime e) => SessionPlanner.ChooseSupply(l => input.SimulateWith(l), ev.Between(s, e), baseline).Sim;
-    var slot = Now.RoundToNearestQuarterHour();
+    var slot = Now.FloorToQuarterHour();
 
     var p = SessionPlanner.FindBestPriceAwareStart(slot, D.AddDays(2), 2907, 1938, Run, baseline, D.AddDays(1).AddHours(6).AddMinutes(30),
       preferredStart: D.AddHours(23), now: Now);
@@ -73,7 +73,7 @@ public class RunningSlotSessionTests
   public void EndForEnergy_RunningSlotFromNow_LaterStartsFromTheirStart()
   {
     // 2907 Wh at 1938 W = 90 min.
-    var slot = Now.RoundToNearestQuarterHour();
+    var slot = Now.FloorToQuarterHour();
     Assert.Equal(Now.AddMinutes(90), SessionPlanner.EndForEnergy(slot, 2907, 1938, Now));
     Assert.Equal(D.AddHours(23).AddMinutes(90), SessionPlanner.EndForEnergy(D.AddHours(23), 2907, 1938, Now));
     Assert.Equal(slot.AddMinutes(90), SessionPlanner.EndForEnergy(slot, 2907, 1938, null));
@@ -83,7 +83,7 @@ public class RunningSlotSessionTests
   [Fact]
   public void ExtraLoad_EnergyFromNow_OnlyWhatIsStillToCome()
   {
-    var slot = Now.RoundToNearestQuarterHour();
+    var slot = Now.FloorToQuarterHour();
     var running = new ExtraLoad { PowerW = 1938, StartTime = slot, EndTime = Now.AddMinutes(90) };
     Assert.Equal(2907, running.EnergyFromWh(Now), 0);                     // 90 min from now
     Assert.Equal(1938 * (90 + 13) / 60.0, running.EnergyWh, 0);           // the whole window includes the 13 past minutes
@@ -96,7 +96,7 @@ public class RunningSlotSessionTests
     // Need 90 min (2907 Wh); the current window "21:15–22:15" delivers only 47 min from 21:28 (1518 Wh),
     // not 60 — the follow-ups must bring the other 1389 Wh (they used to bring 969).
     var input = Input();
-    var slot = Now.RoundToNearestQuarterHour();
+    var slot = Now.FloorToQuarterHour();
     var first = new ExtraLoad { Name = "EV", Priority = 10, PowerW = 1938, StartTime = slot, EndTime = slot.AddMinutes(60), FromGrid = true };
     var followUps = SessionPlanner.PlanFollowUpSessions(input, [first], 2907, D.AddDays(2), deadline: D.AddDays(1).AddHours(6).AddMinutes(30));
     Assert.InRange(followUps.Sum(e => e.EnergyWh), 1389 - 40, 1389 + 40);
@@ -106,7 +106,7 @@ public class RunningSlotSessionTests
   public void FindMaxSessionEnd_EnergyEndOffTheQuarter_ReturnedExactly()
   {
     // An energy's end isn't on a quarter: the full session used to be cut to the last whole quarter.
-    var slot = Now.RoundToNearestQuarterHour();
+    var slot = Now.FloorToQuarterHour();
     var maxEnd = Now.AddMinutes(90);                                       // 22:58
     var input = Input();
     var baseline = EnergySimulator.Simulate(input);

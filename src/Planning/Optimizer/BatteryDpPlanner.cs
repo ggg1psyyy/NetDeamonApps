@@ -10,20 +10,10 @@ namespace NetDeamon.apps.PVControl.Optimizer;
 /// 0.0005 ≈ 1.7 ct per kWh of reserve and hour (11.5 kWh battery): the reserve bridges an expensive time to a clearly
 /// cheaper charge (an evening peak at 0.51 before a night at 0.39), but isn't used for fractions of a cent.</param>
 /// <param name="FloorPenaltyPerPctQuarter">Penalty per % below the hard floor per quarter, € — practically forbidden.</param>
-/// <param name="StatesPerPercent">SoC grid of the program: states per % (4 = 0.25 % steps).</param>
-/// <param name="ChargeStepPct">Charge targets a grid charge can stop at within a quarter, every this many %.</param>
-/// <param name="TieEur">Actions whose rest costs differ by no more than this are a tie, €: the earlier action in the list
-/// wins (normal, feedin_priority, grid_only, then each charge target VPP before bulk) — VPP where it charges as
-/// cheaply, bulk only where it saves something; 0.01 ct covers the interpolation's noise.</param>
 /// <param name="KeepModeEur">In the current quarter the mode running now (normal, feedin_priority or grid_only) stays
 /// while the best action is cheaper by no more than this, € — no switching every minute between near-tied options
 /// (2026-11-03: flat 0.50 prices, 9 switches in 1.5 h at 0.1 ct apart; 2026-11-10 21:13–21:25: hold vs normal ±0.8 ct
 /// for the whole night as an extra charge quarter came and went — 4 switches at 0.1 ct, none at 1 ct).</param>
-/// <param name="ChargeNowEur">A grid charge the plan has later in the current price block starts (or keeps running) now
-/// while that costs no more than this, € — within one price block the start is a tie, and the minute's replans moved it
-/// (2026-11-04 12:00–12:08: VPP, normal, bulk, normal). Only a block that ends within <see cref="ChargeNowWithinQuarters"/>:
-/// one price throughout it (a flat or fixed tariff) is no block (live 2026-11-24: a tie charge pulled to now at its round
-/// trip's 0.77 ct, flipping with each 1 %).</param>
 /// <param name="ChargeNowWithinQuarters">How far ahead the charge-now rule looks, quarters: a later charge further away
 /// than this stays where the plan put it, even within one price block (16 = 4 h) — a block that ends within it is one the
 /// rule applies to at all (one price throughout the look-ahead isn't; live 2026-11-17 18:00–19:25 under the fixed tariff a
@@ -45,16 +35,31 @@ namespace NetDeamon.apps.PVControl.Optimizer;
 public sealed record DpOptions(
   float BandPenaltyPerPctQuarter = 0.0005f,
   float FloorPenaltyPerPctQuarter = 1f,
-  int StatesPerPercent = 4,
-  int ChargeStepPct = 2,
-  float TieEur = 0.0001f,
   float KeepModeEur = 0.01f,
-  float ChargeNowEur = 0.01f,
   int ChargeNowWithinQuarters = 16,
   float ChargeStartEur = 0.01f,
   float DeviationEurPerKwh = 0.01f,
   bool PruneEqualCharges = true,
-  double EnforcedDriftPct = 1);
+  double EnforcedDriftPct = 1)
+{
+  /// <summary>SoC grid of the program: states per % (4 = 0.25 % steps).</summary>
+  public const int StatesPerPercent = 4;   // never changed: a constant (review 2026-12-18)
+
+  /// <summary>Charge targets a grid charge can stop at within a quarter, every this many %.</summary>
+  public const int ChargeStepPct = 2;   // never changed: a constant (review 2026-12-18)
+
+  /// <summary>Actions whose rest costs differ by no more than this are a tie, €: the earlier action in the list
+  /// wins (normal, feedin_priority, grid_only, then each charge target VPP before bulk) — VPP where it charges as
+  /// cheaply, bulk only where it saves something; 0.01 ct covers the interpolation's noise.</summary>
+  public const float TieEur = 0.0001f;   // never changed: a constant (review 2026-12-18)
+
+  /// <summary>A grid charge the plan has later in the current price block starts (or keeps running) now
+  /// while that costs no more than this, € — within one price block the start is a tie, and the minute's replans moved it
+  /// (2026-11-04 12:00–12:08: VPP, normal, bulk, normal). Only a block that ends within <see cref="ChargeNowWithinQuarters"/>:
+  /// one price throughout it (a flat or fixed tariff) is no block (live 2026-11-24: a tie charge pulled to now at its round
+  /// trip's 0.77 ct, flipping with each 1 %).</summary>
+  public const float ChargeNowEur = 0.01f;   // never changed: a constant (review 2026-12-18)
+}
 
 /// <summary>A quarter of a DP plan.</summary>
 /// <param name="Time">Slot start.</param>
@@ -334,7 +339,7 @@ public static class PlanEvaluation
   /// <param name="o">Options (the state grid).</param>
   public static TopUpGoal? TopUpGoalOf(SimulationInput input, DpOptions o)
   {
-    var start = input.StartTime.RoundToNearestQuarterHour();
+    var start = input.StartTime.FloorToQuarterHour();
     var end = BatteryDpPlanner.HorizonEnd(input);
     if (input.TopUpDeadline is not { } d || d <= start) return null;
     var deadline = d > end ? end : d;
@@ -387,12 +392,12 @@ public static class BatteryDpPlanner
 
   /// <summary>End of the plan's horizon: the simulation's (tomorrow's midnight).</summary>
   /// <param name="input">Simulation input.</param>
-  public static DateTime HorizonEnd(SimulationInput input) => input.StartTime.RoundToNearestQuarterHour().Date.AddDays(2);
+  public static DateTime HorizonEnd(SimulationInput input) => input.StartTime.FloorToQuarterHour().Date.AddDays(2);
 
   /// <summary>Wh between two states of the program's grid.</summary>
   /// <param name="input">Simulation input (the capacity).</param>
   /// <param name="o">Options (states per %).</param>
-  public static double WhPerState(SimulationInput input, DpOptions o) => input.BatteryCapacityWh / (double)(100 * o.StatesPerPercent);
+  public static double WhPerState(SimulationInput input, DpOptions o) => input.BatteryCapacityWh / (double)(100 * DpOptions.StatesPerPercent);
 
   /// <summary>Plans the battery over the simulation's horizon (the running quarter through the end of tomorrow).</summary>
   /// <param name="input">The simulation input (the greedy run's: same forecasts, prices, extra loads).</param>
@@ -402,12 +407,12 @@ public static class BatteryDpPlanner
   {
     var o = options ?? new DpOptions();
     input = input.WithBatteryLosses();   // the DP plans with the battery's conversion losses
-    var start = input.StartTime.RoundToNearestQuarterHour();
+    var start = input.StartTime.FloorToQuarterHour();
     var end = HorizonEnd(input);
     var times = new List<DateTime>();
     for (var t = start; t < end; t = t.AddMinutes(SlotMinutes)) times.Add(t);
     int n = times.Count;
-    int states = 100 * o.StatesPerPercent + 1;
+    int states = 100 * DpOptions.StatesPerPercent + 1;
     double whPerState = WhPerState(input, o);
     int StateOf(int wh) => Math.Clamp((int)Math.Round(wh / whPerState), 0, states - 1);
     // Rounded up, like the floor's energy (SocToWh): a step's whole Wh never lie under its exact position, so its value
@@ -508,7 +513,7 @@ public static class BatteryDpPlanner
           for (int c = 0; c < layers; c++)
           {
             float total = rest + StartCost(a, c) + (c == 1 && a.Mode != InverterModes.force_charge ? stopPenalty : 0);
-            if (total < bestRestOf[c] - o.TieEur) { bestRestOf[c] = total; bestActionOf[c] = a; }   // a tie goes to the earlier action
+            if (total < bestRestOf[c] - DpOptions.TieEur) { bestRestOf[c] = total; bestActionOf[c] = a; }   // a tie goes to the earlier action
           }
         }
         for (int c = 0; c < layers; c++) { value[i][c][s] = bestRestOf[c]; policy[i][c][s] = bestActionOf[c]; }
@@ -588,7 +593,7 @@ public static class BatteryDpPlanner
           int next = input.NextEnergyWh(startEnergy, flows.ch, flows.dis);
           float rest = StepCost(input, o, times[0], a, flows, next, PenaltyOf(input, o, startEnergy, a.Mode, times[0]), normalFlows0)
             + RestAt(0, a, next);
-          if (rest < bestRest - o.TieEur) (best, bestRest) = (a, rest);
+          if (rest < bestRest - DpOptions.TieEur) (best, bestRest) = (a, rest);
         }
         if (best is { } charge)
         {
@@ -597,7 +602,7 @@ public static class BatteryDpPlanner
           // Accepted in the one cost model's money (PlanEvaluation: grid, penalties, end value) — the start cost and the
           // deviation aren't counted here (the pick above uses the DP's objective), so a pulled charge that adds a start
           // or holds the house's kWh may pass by more than ChargeNowEur (review 2026-12-18).
-          if (nowCost.Total <= cost.Total + o.ChargeNowEur) (plan, cost) = (now, nowCost);
+          if (nowCost.Total <= cost.Total + DpOptions.ChargeNowEur) (plan, cost) = (now, nowCost);
         }
       }
     }
@@ -718,7 +723,7 @@ public static class BatteryDpPlanner
       list.Add(new(InverterModes.feedin_priority, false, 0));
       if (holdAllowed) list.Add(new(InverterModes.grid_only, false, 0));
     }
-    for (int target = o.ChargeStepPct; target <= 100; target += o.ChargeStepPct)
+    for (int target = DpOptions.ChargeStepPct; target <= 100; target += DpOptions.ChargeStepPct)
     {
       list.Add(new(InverterModes.force_charge, false, target));
       list.Add(new(InverterModes.force_charge, true, target));

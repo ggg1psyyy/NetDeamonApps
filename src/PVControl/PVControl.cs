@@ -170,6 +170,7 @@ namespace NetDeamon.apps.PVControl
       _house.Prices.RestoreHeld(AppFiles.PathOf(HeldPriceFile.FileName, typeof(PVConfig).Assembly), DateTime.Now);
       if (PVCC_Config.DpShadow is { Enabled: true } dpConfig)
         _dpShadow = new Optimizer.DpShadow(dpConfig, AppFiles.PathOf(dpConfig.DBLocation, typeof(PVConfig).Assembly));
+      _house.ReplanRequested = _ => _dpShadow?.RequestRun();   // one replan trigger for the loads and the DP
       CreatePvForecast();
       await _house.SeedSoCHistoryAsync(cancellationToken);
       await SeedQuarterImportAsync(cancellationToken);
@@ -358,9 +359,8 @@ namespace NetDeamon.apps.PVControl
         return;
       PVCC_Logger.LogDebug("Entering UserStateChanged - Entity: {ent}, newState: {state}", entity.EntityId, newState);
       // Any user change can affect a load's decision — search all windows again right away; the DP plans right after the
-      // greedy cycle this change triggers (not up to a minute later).
+      // greedy cycle this change triggers (not up to a minute later: HouseEnergy.ReplanRequested).
       _house.RequestReplan($"user changed {entity.EntityId}");
-      _dpShadow?.RequestRun();
       newState = newState.ToLower();
 
       if (entity.EntityId == _plannerEntity.EntityId)
@@ -689,6 +689,7 @@ namespace NetDeamon.apps.PVControl
       var deadline = _house.SimulationState!.Input.TopUpDeadline!.Value;
       _house.EnableCheapForceCharge = false;
       _house.TopUpArmedAt = null;
+      _house.RequestReplan("battery top-up done");   // its goal is gone: every planner plans without it now
       PVCC_Logger.LogInformation("Battery top-up done: deadline {Deadline:HH:mm} passed at {Soc} %", deadline, _house.Battery.BatterySoc);
       await PVCC_EntityManager.SetStateAsync(_forceChargeEntity.EntityId, "OFF");
       await PVCC_EntityManager.SetAttributesAsync(_forceChargeEntity.EntityId, new { armed_at = (string?)null });
@@ -941,7 +942,7 @@ namespace NetDeamon.apps.PVControl
     private InverterCommand UpdateInverterCommand(InverterState state, DateTime now, PlannedCharge? charge)
     {
       var mode = state.Mode;
-      double maxA = PVCC_Config.MaxBatteryChargePower;
+      double maxA = PVCC_Config.MaxBatteryChargeA;
       int voltage = PVCC_Config.BatteryVoltageV;
       bool gridCharging = mode is InverterModes.force_charge or InverterModes.force_charge_grid_only;
       double? planRoomA = gridCharging && charge is { } c && c.Start <= now && _house.SimulationState?.GridChargeRoomW(now, c.End) is { } roomW
@@ -1022,7 +1023,7 @@ namespace NetDeamon.apps.PVControl
       ["import_limit_w"] = _importLimitW ?? (PVCC_Config.MaxGridImportW > 0 ? PVCC_Config.MaxGridImportW : ImportCap.ImportCapGuard.MaxShaveLimitW),
       ["voltage_v"] = PVCC_Config.BatteryVoltageV,
       ["battery_current_a"] = command.CurrentA,
-      ["max_current_a"] = PVCC_Config.MaxBatteryChargePower,
+      ["max_current_a"] = PVCC_Config.MaxBatteryChargeA,
       // the hard floor (the preferred minimum when enforced): the feedin_priority loop (HA) discharges down to it
       ["min_soc_pct"] = _house.Battery.HardFloorPct,
     };
@@ -1246,7 +1247,7 @@ namespace NetDeamon.apps.PVControl
       if (PVCC_Config.TotalImportEnergyEntities.Count == 0)
       {
         // Without a counter the guard is blind: no limit (not the default decision's 0 A); the health check reports it.
-        _importCap = ImportCap.ImportCapGuard.Unlimited(PVCC_Config.MaxBatteryChargePower, "no import counter configured");
+        _importCap = ImportCap.ImportCapGuard.Unlimited(PVCC_Config.MaxBatteryChargeA, "no import counter configured");
         UpdateShave(now);   // a shave restored from before the restart winds down (no need without a counter)
         return;
       }
@@ -1263,7 +1264,7 @@ namespace NetDeamon.apps.PVControl
           PVCC_Logger.LogInformation("Import peak this month: {Kw:F2} kW ({Start:dd.MM HH:mm})", finished.AvgKw, finished.Start);
       }
 
-      double maxA = PVCC_Config.MaxBatteryChargePower;
+      double maxA = PVCC_Config.MaxBatteryChargeA;
       var running = _house.SchedulableLoads.Where(l => l.ChargeNow).ToList();
       // Short dropouts bridged with the last good reading (as the SoC's); longer, the guard is blind.
       int? Reading(NetDaemon.HassModel.Entities.Entity? e) => e is not null && e.TryGetStateValue(out int w) ? w : null;

@@ -219,8 +219,8 @@ public static class DpSteering
   /// <returns>The timeline, its running quarter in the running mode when the plan is from an earlier quarter.</returns>
   public static List<SimulationSlot> KeepRunningUntilReplanned(List<SimulationSlot> timeline, DateTime planStart, DateTime now, InverterState? running)
   {
-    var quarter = now.RoundToNearestQuarterHour();
-    if (running is not { } keep || planStart.RoundToNearestQuarterHour() >= quarter || !BatteryDpPlanner.KeepsMode(keep.Mode)
+    var quarter = now.FloorToQuarterHour();
+    if (running is not { } keep || planStart.FloorToQuarterHour() >= quarter || !BatteryDpPlanner.KeepsMode(keep.Mode)
         || now - quarter > KeepAtBoundary)
       return timeline;
     int i = timeline.FindIndex(s => s.Time == quarter);

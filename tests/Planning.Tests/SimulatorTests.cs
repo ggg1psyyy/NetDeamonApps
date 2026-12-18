@@ -129,7 +129,7 @@ public class SimulatorTests : TestBase
   [Fact]
   public void StartJustBeforeMidnight_SlotWindowIsFromCurrentDay()
   {
-    // RoundToNearestQuarterHour rounds DOWN (truncates), so 23:45 stays 23:45.
+    // FloorToQuarterHour rounds DOWN (truncates), so 23:45 stays 23:45.
     // endSlot = startSlot.Date.AddDays(2) = 2025-06-17 00:00 (exclusive).
     // Count = (2025-06-17 - 2025-06-15 23:45) / 15 min = 101 slots.
     var start = new DateTime(2025, 6, 15, 23, 45, 0);

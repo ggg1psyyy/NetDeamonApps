@@ -23,7 +23,7 @@ namespace NetDeamon.apps.PVControl.Managers
     {
       if (last is null) return "first plan";
       if (requested is not null) return requested;
-      if (now.Time.RoundToNearestQuarterHour() != last.Time.RoundToNearestQuarterHour()) return "new quarter-hour";
+      if (now.Time.FloorToQuarterHour() != last.Time.FloorToQuarterHour()) return "new quarter-hour";
       if (now.HouseSoc != last.HouseSoc) return "house battery SoC changed";
       if (now.Level != last.Level) return "level changed";
       if (now.Drawing != last.Drawing) return now.Drawing ? "started drawing power" : "stopped drawing power";

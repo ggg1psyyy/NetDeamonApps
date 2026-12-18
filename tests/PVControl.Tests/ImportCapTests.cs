@@ -665,6 +665,36 @@ public class HaFilesTests
   }
 
   [Fact]
+  public void ShavesDirect_IsTheScriptsVppDirectSet_WithoutBulkAndDischarge()
+  {
+    // The fourth copy of the mapping (review 2026-12-18): C# shaves by the direct command exactly where the script runs
+    // VPP mode 8 direct, except bulk (Manual Mode) and force_discharge (discharging anyway). VppDirect restates the
+    // vppModes line the mapping test above finds in all three HA files — change both together.
+    static bool VppDirect(InverterModes m, bool export) =>
+      m is InverterModes.force_charge or InverterModes.force_charge_grid_only or InverterModes.force_discharge
+      || (m == InverterModes.grid_only && !export);
+    foreach (var mode in Enum.GetValues<InverterModes>())
+      foreach (bool bulk in new[] { false, true })
+        foreach (bool export in new[] { false, true })
+          Assert.Equal(VppDirect(mode, export) && !(bulk && mode == InverterModes.force_charge) && mode != InverterModes.force_discharge,
+            InverterCommand.ShavesDirect(mode, bulk, export));
+  }
+
+  [Fact]
+  public void TheImportLimitsFallback_IsTheParkedLimit()
+  {
+    // The parked import limit (MaxShaveLimitW) is written as a number in the HA files too: where the attribute is missing
+    // they must park at the same value (review 2026-12-18: fallback numbers repeated).
+    var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+    while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA")))
+      dir = dir.Parent;
+    Assert.NotNull(dir);
+    string Read(string f) => System.IO.File.ReadAllText(System.IO.Path.Combine(dir!.FullName, "src", "PVControl", "HA", f));
+    Assert.Contains($"'import_limit_w') | int({ImportCapGuard.MaxShaveLimitW})", Read("ApplyMode.yaml"));
+    Assert.Contains($"c if c > 0 else {ImportCapGuard.MaxShaveLimitW}", Read("ImportLimit.yaml"));
+  }
+
+  [Fact]
   public void Mode8_PushPowerZero_RunTimeAndVppOff_InBothPaths()
   {
     // solax-modbus 2026.12.01: "Enabled No Discharge" (grid_only) adds number.solax_remotecontrol_push_mode_power_8_9

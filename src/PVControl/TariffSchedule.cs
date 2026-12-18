@@ -86,7 +86,7 @@ namespace NetDeamon.apps.PVControl
       {
         var s = _s;
         if (s.EffectiveFrom is null) return false;
-        _s = s with { EffectiveFrom = now.RoundToNearestQuarterHour() };
+        _s = s with { EffectiveFrom = now.FloorToQuarterHour() };
         return true;
       }
     }

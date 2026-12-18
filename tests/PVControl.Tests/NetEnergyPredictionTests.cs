@@ -40,7 +40,7 @@ public class NetEnergyPredictionTests
     // must never be blended in here.
     foreach (var minutesAfter in new[] { 7, 22, 37, 52 }) // 22:08+7=22:15, +22=22:30, …
     {
-      var slot = now.AddMinutes(minutesAfter).RoundToNearestQuarterHour();
+      var slot = now.AddMinutes(minutesAfter).FloorToQuarterHour();
       Assert.Equal(0, corrected[slot]);
     }
   }
@@ -62,7 +62,7 @@ public class NetEnergyPredictionTests
 
     // The running slot (10:00) is the simulation's first slot — it gets the live average in full,
     // the ramp then goes down to the day-scaled forecast over the next three.
-    Assert.Equal(liveRunningAvgW / 4, corrected[now.RoundToNearestQuarterHour()]);
+    Assert.Equal(liveRunningAvgW / 4, corrected[now.FloorToQuarterHour()]);
   }
 
   /// <summary>A day the forecast is far too low (synthetic: ≈ 300 Wh per quarter in the
@@ -159,7 +159,7 @@ public class NetEnergyPredictionTests
     var (raw, actual) = Live20261022();
     var now = new DateTime(2026, 10, 22, 14, 15, 15);
     var corrected = NetEnergyPrediction.WithRunningAvgCorrection(raw, 2500, actual(now), now);
-    Assert.Equal(2500 / 4, corrected[now.RoundToNearestQuarterHour()]);
+    Assert.Equal(2500 / 4, corrected[now.FloorToQuarterHour()]);
     Assert.InRange(corrected[new DateTime(2026, 10, 22, 16, 0, 0)], 548, 550); // 300 × 1.83
   }
 }

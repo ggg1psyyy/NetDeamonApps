@@ -122,7 +122,7 @@ public sealed class WarmWaterController
     // replan from the real temperature before the control would switch it off short of its target.
     if (IsOn(Config.OneTimeActiveEntity) && !Plan.Runs.Any(r => TimeRange.Contains(r.Start, r.End, now))
         && Plan.Runs.Any(r => r.End <= now && r.End > last)) return "run outlasted its plan";
-    if (now.RoundToNearestQuarterHour() != last.RoundToNearestQuarterHour()) return "new quarter-hour";
+    if (now.FloorToQuarterHour() != last.FloorToQuarterHour()) return "new quarter-hour";
     if ((now - last).TotalMinutes >= Config.ReplanIntervalMinutes) return "interval";
     return null;
   }

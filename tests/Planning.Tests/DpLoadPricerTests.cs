@@ -51,7 +51,7 @@ public class DpLoadPricerTests
     var template = Ev(Night, input);
     SimulationResult Run(DateTime s, DateTime e) =>
       SessionPlanner.ChooseSupply(l => input.SimulateWith(l), template.Between(s, e), baseline, pricer: pricer).Sim;
-    var p = Assert.NotNull(SessionPlanner.FindBestPriceAwareStart(input.StartTime.RoundToNearestQuarterHour(), Night.AddHours(8), EvWh, EvW,
+    var p = Assert.NotNull(SessionPlanner.FindBestPriceAwareStart(input.StartTime.FloorToQuarterHour(), Night.AddHours(8), EvWh, EvW,
       Run, baseline, new DateTime(2026, 11, 10, 6, 30, 0), now: input.StartTime, pricer: pricer));
     Assert.Equal(Night, p.Start);
     Assert.StartsWith("dp: ", p.Scan);

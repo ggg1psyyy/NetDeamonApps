@@ -162,7 +162,7 @@ public class FixedTariffRulesTests
     Assert.True(snap.EnforcePreferredSoc);
     var unmodified = BatteryDpPlanner.Plan(snap.ToInput());   // the snapshot as logged, its own start time
     Assert.True(unmodified.Cost.FloorPenalty == 0, $"{name} as logged: floor penalty {unmodified.Cost.FloorPenalty}");
-    var q = snap.StartTime.RoundToNearestQuarterHour(); if (q > snap.StartTime) q = q.AddMinutes(-15);
+    var q = snap.StartTime.FloorToQuarterHour(); if (q > snap.StartTime) q = q.AddMinutes(-15);
     foreach (int min in new[] { 0, 6, 12 })
       foreach (var running in new[] { InverterModes.normal, InverterModes.grid_only })
         foreach (bool moveStart in new[] { false, true })
@@ -350,7 +350,7 @@ public class FixedTariffRulesTests
     // the whole percent (22: charge to 24, 23–24: normal, 25: charge to 26) — at one price the charge-now rule pulled a
     // tie charge of the day to now, 0.77 ct dearer (its round trip) and within its 1 ct. No charge above the floor now.
     var snap = Snap(name);
-    var q = snap.StartTime.RoundToNearestQuarterHour(); if (q > snap.StartTime) q = q.AddMinutes(-15);
+    var q = snap.StartTime.FloorToQuarterHour(); if (q > snap.StartTime) q = q.AddMinutes(-15);
     foreach (int soc in Enumerable.Range(snap.PreferredMinSocPercent + 1, 6))
       foreach (int min in new[] { 0, 5, 10 })
       {

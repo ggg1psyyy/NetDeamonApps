@@ -171,7 +171,7 @@ public class SimulationInput
   {
     var bySlot = new Dictionary<DateTime, int>();
     foreach (var e in ExtraLoads.Where(include))
-      for (var t = e.StartTime.RoundToNearestQuarterHour(); t < e.EndTime; t = t.AddMinutes(15))
+      for (var t = e.StartTime.FloorToQuarterHour(); t < e.EndTime; t = t.AddMinutes(15))
         bySlot[t] = bySlot.GetValueOrDefault(t) + e.GetWhForSlot(t);
     return bySlot;
   }

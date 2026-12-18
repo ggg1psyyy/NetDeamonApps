@@ -140,7 +140,7 @@ namespace NetDeamon.apps.PVControl
       // The simulator calls this several times per slot for thousands of slots per planning
       // cycle; index once by quarter-hour (first entry wins, like the scan), scan only on a miss.
       _priceByQuarter ??= BuildQuarterIndex();
-      if (_priceByQuarter.TryGetValue(time.RoundToNearestQuarterHour(), out price))
+      if (_priceByQuarter.TryGetValue(time.FloorToQuarterHour(), out price))
         return true;
       var entry = EntryAt(time);
       price = entry?.Price ?? 0;
@@ -174,7 +174,7 @@ namespace NetDeamon.apps.PVControl
     {
       var index = new Dictionary<DateTime, float>();
       foreach (var p in NormalizeToQuarterHourly())
-        if (p.EndTime - p.StartTime == TimeSpan.FromMinutes(15) && p.StartTime == p.StartTime.RoundToNearestQuarterHour())
+        if (p.EndTime - p.StartTime == TimeSpan.FromMinutes(15) && p.StartTime == p.StartTime.FloorToQuarterHour())
           index.TryAdd(p.StartTime, p.Price);
       return index;
     }

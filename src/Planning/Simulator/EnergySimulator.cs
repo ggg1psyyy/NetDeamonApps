@@ -21,7 +21,7 @@ public static class EnergySimulator
   public static SimulationResult Simulate(SimulationInput input)
   {
     var slots = new List<SimulationSlot>();
-    var startSlot = input.StartTime.RoundToNearestQuarterHour();
+    var startSlot = input.StartTime.FloorToQuarterHour();
     // Always end at tomorrow's midnight so the window is exactly two full calendar days
     // (today 00:00–23:45 + tomorrow 00:00–23:45), matching ClearAndCreateEmptyPredictionData.
     var endSlot = startSlot.Date.AddDays(2);

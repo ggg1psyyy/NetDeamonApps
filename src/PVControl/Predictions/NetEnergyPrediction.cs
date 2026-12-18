@@ -94,10 +94,10 @@ namespace NetDeamon.apps.PVControl.Predictions
       var result     = new Dictionary<DateTime, int>(raw);
       var today      = now.Date;
       var endOfToday = today.AddDays(1);
-      // The simulation starts with the running quarter (EnergySimulator, RoundToNearestQuarterHour
+      // The simulation starts with the running quarter (EnergySimulator, FloorToQuarterHour
       // floors) — from that slot on everything is "ahead", also when now is already into it.
       // Before, the running slot got the raw forecast and the live average went to the slot after.
-      var start      = now.RoundToNearestQuarterHour();
+      var start      = now.FloorToQuarterHour();
 
       // Forecast from midnight to now — same window as the actual energy, the running slot pro
       // rata. Counting it in full as soon as it began (actual ≈ 0 for it yet) dropped the ratio at
@@ -185,7 +185,7 @@ namespace NetDeamon.apps.PVControl.Predictions
       var result      = new Dictionary<DateTime, int>(raw);
       int avgPerSlot  = Energy.SlotWh(avgW);
       int remaining   = slotsToCorrect;
-      var start       = now.RoundToNearestQuarterHour(); // same first slot as the PV overload
+      var start       = now.FloorToQuarterHour(); // same first slot as the PV overload
       foreach (var key in result.Keys.OrderBy(k => k).ToList())
       {
         if (remaining <= 0) break;

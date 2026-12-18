@@ -206,15 +206,16 @@ namespace NetDeamon.apps.PVControl
     static Entity? FurthestPriceEntity(List<Entity>? entities) =>
       entities is null ? null
       : PriceManager.FurthestSource(entities.Select(PriceManager.DataEnd).ToList()) is { } i ? entities[i] : null;
-    public int MaxBatteryChargePower
+    /// <summary>The battery's highest charge current, A: the entity's state, else <see cref="MaxBatteryChargeCurrrentValue"/>,
+    /// else 10 A (the config keys keep their spelling — a renamed key would fall back silently).</summary>
+    public int MaxBatteryChargeA
     {
       get
       {
-        int maxPower = MaxBatteryChargeCurrrentValue != default ? MaxBatteryChargeCurrrentValue : 10;
+        int maxA = MaxBatteryChargeCurrrentValue != default ? MaxBatteryChargeCurrrentValue : 10;
         if (MaxBatteryChargeCurrrentEntity is not null && MaxBatteryChargeCurrrentEntity.TryGetStateValue(out int max))
-          maxPower = max;
-
-        return maxPower;
+          maxA = max;
+        return maxA;
       }
     }
     public string EnergyCostDBLocation { get; set; } = default!;

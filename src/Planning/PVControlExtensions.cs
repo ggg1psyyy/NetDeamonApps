@@ -78,8 +78,8 @@ namespace NetDeamon.apps
     /// <returns>The entry; (default, 0) if missing.</returns>
     public static KeyValuePair<DateTime, int> GetEntryAtTime(this Dictionary<DateTime, int> list, DateTime time)
     {
-      if (list.TryGetValue(time.RoundToNearestQuarterHour(), out var entry))
-        return new KeyValuePair<DateTime, int>(time.RoundToNearestQuarterHour(), entry);
+      if (list.TryGetValue(time.FloorToQuarterHour(), out var entry))
+        return new KeyValuePair<DateTime, int>(time.FloorToQuarterHour(), entry);
       else
         return new KeyValuePair<DateTime, int>(default, 0);
     }
@@ -111,10 +111,10 @@ namespace NetDeamon.apps
     /// <returns>The rounded mean; throws if the range is empty.</returns>
     public static int GetAverage(this Dictionary<DateTime, int> list, DateTime start = default, DateTime end = default) =>
       (int)Math.Round(list.Where(t => InRange(t.Key, start, end)).Average(s => s.Value), 0);
-    /// <summary>Start of the quarter-hour a time lies in (floors, despite the name).</summary>
+    /// <summary>Start of the quarter-hour a time lies in.</summary>
     /// <param name="time">Any time.</param>
     /// <returns>The quarter start; seconds dropped.</returns>
-    public static DateTime RoundToNearestQuarterHour(this DateTime time) => time.Floor(TimeRange.SlotMinutes);
+    public static DateTime FloorToQuarterHour(this DateTime time) => time.Floor(TimeRange.SlotMinutes);
 
     /// <summary>A UTC time as local time; other kinds unchanged (DB timestamps).</summary>
     /// <param name="time">Time of any kind.</param>
@@ -124,7 +124,7 @@ namespace NetDeamon.apps
     /// <summary>Next quarter-hour strictly after a time.</summary>
     /// <param name="time">Any time.</param>
     /// <returns>The next quarter start.</returns>
-    public static DateTime GetNextQuarterHour(this DateTime time) => time.RoundToNearestQuarterHour() + TimeRange.Slot;
+    public static DateTime GetNextQuarterHour(this DateTime time) => time.FloorToQuarterHour() + TimeRange.Slot;
     /// <summary>Fills a prediction window with zeros: today 00:00 → tomorrow 23:45 in 15-min slots.</summary>
     /// <param name="data">Window to clear and fill.</param>
     /// <param name="now">Any time of today.</param>

@@ -261,7 +261,7 @@ public sealed record TankModel(
       if (i < 0) i = ~i - 1;
       return temps[Math.Max(i, 0)].Temp;
     }
-    var first = temps[0].Time.RoundToNearestQuarterHour().AddMinutes(15);
+    var first = temps[0].Time.FloorToQuarterHour().AddMinutes(15);
     for (var a = first; a + LossWindow <= temps[^1].Time; a = a.AddMinutes(15))
     {
       var b = a + LossWindow;

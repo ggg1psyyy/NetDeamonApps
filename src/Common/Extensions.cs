@@ -339,20 +339,6 @@ namespace NetDeamon.apps
       else
         return false;
     }
-    /// <summary>Turns an entity on (<see cref="TurnOnOff"/>).</summary>
-    /// <param name="entity">Switchable entity.</param>
-    /// <returns>True if it is on afterwards.</returns>
-    public static bool TurnOn(this Entity entity)
-    {
-      return TurnOnOff(entity, true);
-    }
-    /// <summary>Turns an entity off (<see cref="TurnOnOff"/>).</summary>
-    /// <param name="entity">Switchable entity.</param>
-    /// <returns>True if it is off afterwards.</returns>
-    public static bool TurnOff(this Entity entity)
-    {
-      return TurnOnOff(entity, false);
-    }
     /// <summary>The entity's icon attribute, else a default for its domain (cover, light on/off).</summary>
     /// <param name="entity">Entity.</param>
     /// <param name="icon">mdi icon name; "mdi:crosshairs-question" if none applies.</param>
@@ -414,21 +400,6 @@ namespace NetDeamon.apps
         return newBrightness;
       
       return -1;
-    }
-    /// <summary>Reads a light's supported_color_modes.</summary>
-    /// <param name="entity">Light entity.</param>
-    /// <param name="supportedColorModes">The modes; empty if none.</param>
-    /// <returns>False if not a light.</returns>
-    public static bool TryGetSupportedColorModes(this Entity entity, out List<string> supportedColorModes)
-    {
-      supportedColorModes = [];
-      if (entity is null || entity.GetEntityPlatform().ToLowerInvariant() != "light")
-        return false;
-      if (entity.TryGetAttribute("supported_color_modes", out string modes))
-      {
-        supportedColorModes = modes.Split(' ').ToList();
-      }
-      return true;
     }
     
     #region General Things

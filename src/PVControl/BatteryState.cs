@@ -11,7 +11,8 @@ namespace NetDeamon.apps.PVControl;
 public class BatteryState
 {
   private readonly RunningIntAverage _battChargeAverage;
-  private readonly float _defaultInverterEfficiency = 0.9f;
+  // Per direction, without a configured value: the measured one (2026-11-02, ~88 % round trip; the sample's 0.95).
+  private const float DefaultInverterEfficiency = 0.95f;
 
   /// <summary>User setting: preferred minimum SoC in %.</summary>
   public bool EnforcePreferredSoC { get; set; }
@@ -96,7 +97,7 @@ public class BatteryState
   public int PreferredMinimalSoC => Math.Max(PreferredMinBatterySoC, AbsoluteMinimalSoC);
 
   public float InverterEfficiency =>
-    PVCC_Config.InverterEfficiency != default ? PVCC_Config.InverterEfficiency : _defaultInverterEfficiency;
+    PVCC_Config.InverterEfficiency != default ? PVCC_Config.InverterEfficiency : DefaultInverterEfficiency;
 
   private float _lastKnownBatteryCapacity;
 

@@ -95,7 +95,7 @@ namespace NetDeamon.apps.PVControl.Optimizer
     /// <param name="steering">The DP plan is selected to steer.</param>
     public bool Due(DateTime now, bool steering = false) => config.Enabled && Volatile.Read(ref _running) == 0
       && (RunRequested || now - _lastRun >= TimeSpan.FromMinutes(steering ? SteeringIntervalMinutes : config.IntervalMinutes)
-          || steering && PlanFromAnEarlierQuarter(LastPlan, now) && _lastRun.RoundToNearestQuarterHour() < now.RoundToNearestQuarterHour());
+          || steering && PlanFromAnEarlierQuarter(LastPlan, now) && _lastRun.FloorToQuarterHour() < now.FloorToQuarterHour());
 
     /// <summary>Whether the plan's running quarter lies before now's — the steering keeps the running mode until the DP has
     /// planned the new quarter (<see cref="DpSteering.KeepRunningUntilReplanned"/>), so it runs at once, not up to a
@@ -103,7 +103,7 @@ namespace NetDeamon.apps.PVControl.Optimizer
     /// <param name="plan">The last plan; null: none.</param>
     /// <param name="now">Current time.</param>
     public static bool PlanFromAnEarlierQuarter(DpPlan? plan, DateTime now) =>
-      plan is { Slots.Count: > 0 } p && p.Slots[0].Time < now.RoundToNearestQuarterHour();
+      plan is { Slots.Count: > 0 } p && p.Slots[0].Time < now.FloorToQuarterHour();
 
     /// <summary>Runs the DP in the background on the greedy run's input and compares; logs the quarter's row.</summary>
     /// <param name="greedy">The greedy simulation of this cycle.</param>
@@ -210,7 +210,7 @@ namespace NetDeamon.apps.PVControl.Optimizer
     /// <returns>The mode; null if the plan doesn't cover the running quarter.</returns>
     public static InverterModes? ModeAt(DpPlan dp, DateTime now)
     {
-      var quarter = now.RoundToNearestQuarterHour();
+      var quarter = now.FloorToQuarterHour();
       return dp.Slots.FirstOrDefault(s => s.Time == quarter)?.Mode;
     }
 

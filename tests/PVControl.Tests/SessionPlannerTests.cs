@@ -363,6 +363,14 @@ public class SessionPlannerTests : TestBase
   }
 
   [Theory]
+  [InlineData(57.3f, 57f, 1f, 300)]    // 0.3 kWh from float levels is 0.29999…: truncated it was 299 Wh (review 2026-12-18)
+  [InlineData(30f, 29.1f, 1f, 900)]    // truncated 899
+  [InlineData(100f, 20f, 0.6f, 48000)]
+  [InlineData(50f, 60f, 0.6f, 0)]      // over the target: nothing
+  public void NeededWh_Rounded(float target, float current, float kwhPerLevel, int expected) =>
+    Assert.Equal(expected, NetDeamon.apps.PVControl.Managers.SchedulableLoadRuntime.NeededWh(target, current, kwhPerLevel));
+
+  [Theory]
   [InlineData("06:30", true, 6, 30)]
   [InlineData("6:05", true, 6, 5)]
   [InlineData(" 23:59 ", true, 23, 59)]

@@ -152,8 +152,14 @@ namespace NetDeamon.apps.PVControl.Managers
     public bool IsDrawingPower => PowerAverage is not null && PowerAverage.GetAverage() > Config.MinActivePowerW;
 
     /// <summary>Energy still needed to reach TargetLevel, in Wh.</summary>
-    public int EnergyNeededWh =>
-      (int)Math.Max(0, (TargetLevel - CurrentLevel) * EnergyPerLevelKwh * 1000);
+    public int EnergyNeededWh => NeededWh(TargetLevel, CurrentLevel, EnergyPerLevelKwh);
+
+    /// <summary>Energy from a level to a target, Wh — rounded, not truncated (57.3 − 57 levels at 1 kWh is 0.29999… in float: 299 Wh).</summary>
+    /// <param name="target">Target level.</param>
+    /// <param name="current">Current level.</param>
+    /// <param name="kwhPerLevel">Energy per level unit, kWh.</param>
+    public static int NeededWh(float target, float current, float kwhPerLevel) =>
+      (int)Math.Round(Math.Max(0, (target - current) * kwhPerLevel * 1000.0));
 
     /// <summary>Estimated duration to reach TargetLevel at EffectivePowerW, in minutes.</summary>
     public int DurationMinutes

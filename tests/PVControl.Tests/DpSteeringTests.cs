@@ -13,6 +13,8 @@ namespace NetDeamonApps.Tests;
 /// select.pv_control_planner (<see cref="DpSteering"/>): the DP plan as the steering plan — its slots feed the same command
 /// chain as the greedy simulation's (current quarter, next grid charge) — and the fallback to the greedy plan when the
 /// DP plan is missing or stale. The cycle itself (HouseEnergy.ProposedState, publishing) needs HA.
+/// The DP's run on a replan request (<c>HouseEnergy.ReplanRequested</c> → <c>DpShadow.RequestRun</c>) isn't tested here:
+/// HouseEnergy reads the live configuration in its constructor.
 /// </summary>
 public class DpSteeringTests : TestBase
 {
