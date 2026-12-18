@@ -2009,7 +2009,7 @@ aims a quarter % above it (no euro at 19.9x %), so read at exactly 25 % (whole %
 — a tie at the flat price, placed wherever the state grid put it (replayed 19:15: at 22:00), and sooner or later in the
 current quarter. A started charge runs at least a minute (~1 % at 7 kW), the top-up was then above the minimum, and
 at the flat price spending it in normal tied with keeping it (the deviation cost favours normal). The battery also
-drifts in a hold (~10 W measured, ~1 % in 10 h), which made the reading cross from 26 to 25 again.
+drifts in a hold (~10–30 W measured, 1 % in 4–10 h), which made the reading cross from 26 to 25 again.
 
 So a hold or a charge may sit up to `DpOptions.EnforcedDriftPct` (1 %) under an enforced preferred minimum without its
 penalty, and the end rule ends there too — without its half-state aim above it (the band is the margin; the aim
@@ -2019,4 +2019,15 @@ band and hold there, the band would be a lower minimum. Replayed (from hold and 
 no top-up anywhere in the plan (before: one in every plan at 25 %); at 23 % a charge at once to 26 %; 27 % after a top-up: normal to the minimum,
 then held, as before — a fresh top-up is still spent down to the minimum. Only for an enforced minimum above the absolute one: the absolute minimum is the inverter's own
 and stays exact. The greedy fallback keeps its own rule (`HoldReleasePct`).
+
+**First night with the band (2026-12-17/18):** the sawtooth moved down a step — at 23 % a top-up, stopped at 24 %
+after a minute (the reading had entered the band, the plan needed no charge any more), back to 23 % in 1.5–3 h: seven
+top-ups. A running top-up at or under the minimum now plans without the band (and with the end rule's aim), so it runs
+on to minimum + 1 % (replayed: running at 23/24/25 % continues, at 26 % held). The top-up is kept at night (from 26 %
+the plan holds: the house load, ~2 % a quarter, would take normal under the minimum within the quarter; from 27 % it
+spends 1 % where a quarter's load is lower); on a quiet day normal spends about half of it first. With the hold's drift (~20–30 W, 1 % in 4–5 h) that is a top-up every ~8–12 h. And
+three times normal at 24 %: the plan held the battery for the EV's grid session (`LoadFromGrid`, 01:30–03:39), the
+live rule that drops such a hold while the load doesn't draw (`LoadSchedulingDecision.LiveLoadHold`, 2026-11-02: a car
+not charging) fell back to normal — 01:30 the car not drawing yet, 03:26 done — and normal ran under the enforced
+minimum. At or under an enforced minimum it falls back to a hold.
 

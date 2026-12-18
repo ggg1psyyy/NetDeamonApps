@@ -1414,7 +1414,8 @@ namespace NetDeamon.apps.PVControl
 
       // ── Battery held for a load from the grid: only while it really draws (live 2026-11-02 06:06) ──
       planned = LoadSchedulingDecision.LiveLoadHold(planned,
-        SchedulableLoads.Any(l => l.IsDrawingPower && l.ExtraLoads.Any(e => e.FromGrid && e.Covers(now))));
+        SchedulableLoads.Any(l => l.IsDrawingPower && l.ExtraLoads.Any(e => e.FromGrid && e.Covers(now))),
+        atEnforcedFloor: Battery.EnforcePreferredSoC && Battery.BatterySoc <= Battery.PreferredMinimalSoC);
 
       // ── Inverter bug fix ──────────────────────────────────────────────────────────────
       // An inverter that fails to switch to the battery in "normal" mode at low house loads

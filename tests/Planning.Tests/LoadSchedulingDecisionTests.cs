@@ -108,6 +108,11 @@ public class LoadSchedulingDecisionTests
     var charge = new InverterState(InverterModes.force_charge, ForceChargeReasons.GoingUnderAbsoluteMinima);
     Assert.Equal(floorHold, LoadSchedulingDecision.LiveLoadHold(floorHold, false));
     Assert.Equal(charge, LoadSchedulingDecision.LiveLoadHold(charge, false));
+    // Live 2026-12-18 01:30/03:26 (enforced 25 %, at 24 %): the EV's grid session not drawing — held for the floor, not normal.
+    var atFloor = LoadSchedulingDecision.LiveLoadHold(hold, fromGridLoadDrawing: false, atEnforcedFloor: true);
+    Assert.Equal((InverterModes.grid_only, ForceChargeReasons.AbsoluteMinimum), (atFloor.Mode, atFloor.ModeReason));
+    Assert.Equal(hold, LoadSchedulingDecision.LiveLoadHold(hold, fromGridLoadDrawing: true, atEnforcedFloor: true));
+    Assert.Equal(charge, LoadSchedulingDecision.LiveLoadHold(charge, false, atEnforcedFloor: true));
   }
 }
 

@@ -379,6 +379,12 @@ public static class BatteryDpPlanner
   public static DpPlan Plan(SimulationInput input, DpOptions? options = null)
   {
     var o = options ?? new DpOptions();
+    // A top-up under an enforced minimum runs on until it's above it: the drift band is for a hold, not a charge's end —
+    // with it the top-up stopped as soon as the reading entered the band (live 2026-12-17/18: 23 → 24 % in a minute,
+    // every 1.5–3 h). Without the band (and with its end aim) a running charge at or under the minimum continues to it + 1.
+    if (o.EnforcedDriftPct > 0 && input.CurrentMode.Mode == InverterModes.force_charge && input.EnforcePreferredSoc
+        && input.StartSocPercent <= input.GetEffectiveMinSoC())
+      o = o with { EnforcedDriftPct = 0 };
     input = input.WithBatteryLosses();   // the DP plans with the battery's conversion losses
     var start = input.StartTime.RoundToNearestQuarterHour();
     var end = HorizonEnd(input);

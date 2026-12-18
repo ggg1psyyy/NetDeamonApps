@@ -33,13 +33,19 @@ public static class LoadSchedulingDecision
   /// The battery hold for a load that never draws it (<see cref="ForceChargeReasons.LoadFromGrid"/>) applies live only
   /// while such a load draws power: the plan holds it for the planned session, but a car that isn't charging (not
   /// plugged in, full, still ramping up) leaves only the house on the grid — the battery covers it in normal mode.
+  /// Except at an enforced minimum: there the battery may not cover the house either (in normal the inverter runs Self
+  /// Use down to the absolute minimum) — held for the floor (live 2026-12-18 01:30/03:26: the EV's grid session not
+  /// drawing yet / any more, normal at 24 % under the enforced 25 %, down to 23 % and a top-up each time).
   /// </summary>
   /// <param name="planned">The plan's mode for the running quarter.</param>
   /// <param name="fromGridLoadDrawing">A load whose session runs from the grid now draws power.</param>
+  /// <param name="atEnforcedFloor">The preferred minimum is enforced and the battery is at or under it.</param>
   /// <returns>The mode to run.</returns>
-  public static InverterState LiveLoadHold(InverterState planned, bool fromGridLoadDrawing) =>
+  public static InverterState LiveLoadHold(InverterState planned, bool fromGridLoadDrawing, bool atEnforcedFloor = false) =>
     planned is { Mode: InverterModes.grid_only, ModeReason: ForceChargeReasons.LoadFromGrid } && !fromGridLoadDrawing
-      ? new InverterState(InverterModes.normal, ForceChargeReasons.None, planned.BatteryChargeEnable, planned.ExportAllowed)
+      ? atEnforcedFloor
+        ? new InverterState(InverterModes.grid_only, ForceChargeReasons.AbsoluteMinimum, planned.BatteryChargeEnable, planned.ExportAllowed)
+        : new InverterState(InverterModes.normal, ForceChargeReasons.None, planned.BatteryChargeEnable, planned.ExportAllowed)
       : planned;
 }
 

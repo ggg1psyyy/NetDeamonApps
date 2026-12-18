@@ -203,6 +203,34 @@ public class FixedTariffRulesTests
     Assert.Equal(0f, plan.Cost.FloorPenalty + plan.Cost.EndShortfall);
   }
 
+  [Theory]
+  [InlineData("2026-12-17_2000", 23, true)]
+  [InlineData("2026-12-17_2000", 24, true)]    // in the band, but the top-up runs on (live 2026-12-17/18: it stopped at 24 % every time)
+  [InlineData("2026-12-17_2000", 25, true)]    // at the minimum: on to + 1
+  [InlineData("2026-12-17_2000", 26, false)]   // above it: done, held
+  [InlineData("2026-12-16_1915", 24, true)]
+  [InlineData("2026-12-16_1915", 26, false)]
+  public void Fixed_Enforced_ARunningTopUp_RunsOnAboveTheMinimum_Dec18(string name, int socPct, bool charges)
+  {
+    var snap = Snap(name) with { CurrentMode = InverterModes.force_charge, StartSocPercent = socPct };
+    var input = snap.ToInput();
+    var first = BatteryDpPlanner.Plan(input, snap.Options).Slots[0];   // the live options
+    Assert.Equal(charges, first.Mode == InverterModes.force_charge);
+    if (!charges) Assert.Equal(InverterModes.grid_only, first.Mode);
+  }
+
+  [Fact]
+  public void Fixed_Enforced_ATopUpTo26IsKeptAtNight_NeverUnderTheMinimum_Dec17()
+  {
+    // 20:00, the house ~230 Wh (2 %) a quarter: from 26 % normal would cross the minimum within the quarter — held.
+    var snap = Snap("2026-12-17_2000") with { CurrentMode = InverterModes.grid_only, StartSocPercent = 26 };
+    var input = snap.ToInput();
+    var plan = BatteryDpPlanner.Plan(input, snap.Options);
+    Assert.All(plan.Slots.Take(16), s => Assert.Equal(InverterModes.grid_only, s.Mode));
+    int floorWh = input.SocToWh(input.GetEffectiveMinSoC());
+    Assert.All(plan.Slots, s => Assert.True(s.EnergyWh >= floorWh - 2, $"{s.Time:dd HH:mm} {s.EnergyWh}"));
+  }
+
   [Fact]
   public void Fixed_Enforced_UnderTheBand_ChargedAtOnce_Dec16()
   {
