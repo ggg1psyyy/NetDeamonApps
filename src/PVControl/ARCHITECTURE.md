@@ -2076,7 +2076,8 @@ a substitute for their mode forgot.
   "NaN" (a sensor's dropout value) as one — now `HaState` in Common (`TryGetStateValue<float>` rejects it too); the EV's
   energy counter reads through `CounterReader` like the other counters. The import cap's quarter budget was written
   twice, `MonthPeakTracker.Restore` repeated `Observe`; without an import counter a shave restored after a restart never
-  ended. The DP priced a quarter in three copies (backward pass, charge-now pick, keep-mode) — `StepCost`. The price
+  ended. The DP priced a quarter in three copies (backward pass, charge-now pick, keep-mode) — `StepCost`; its hold rule too —
+  `HoldHere` (the forward pass's floor fix-up keeps its own). The price
   limit is checked against the price paid in both planners (`SimulationInput.PaidPriceOrMean`,
   `EnergySimulator.UnderPriceLimit`): on the load-planning input (the market's prices place the loads under the fixed
   tariff) both bought the top-up in the market's cheap quarters at a fixed price over the limit.

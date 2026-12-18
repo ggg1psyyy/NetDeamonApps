@@ -485,7 +485,7 @@ public static class BatteryDpPlanner
         bestRestOf[0] = bestRestOf[1] = float.MaxValue;
         bestActionOf[0] = bestActionOf[1] = actions[0];
         var normalFlows = Flows(input, actions[0], pv, totalLoad, wh, fractions[i]);
-        bool holdHere = floorOnly[i] ? NormalCrossesFloor(input, times[i], wh, i == 0 ? null : normalFlows) : holdOk;
+        bool holdHere = HoldHere(input, times[i], wh, holdOks[i], floorOnly[i], i == 0 ? null : normalFlows);
         // Per path (VPP, bulk): the last charge target's flows, and whether the targets above give the same (see below)
         var lastCharge = new (int, int, int, int)?[2];
         var capped = new bool[2];
@@ -584,7 +584,7 @@ public static class BatteryDpPlanner
         float bestRest = float.MaxValue;
         var actions0 = Actions(input, o, input.BatteryHeldForLoad(times[0], pv0, load0 + extra0), holdOks[0] || floorOnly[0]);
         var normalFlows0 = Flows(input, actions0[0], pv0, load0 + extra0, startEnergy, fractions[0]);
-        bool holdOk = floorOnly[0] ? NormalCrossesFloor(input, times[0], startEnergy) : holdOks[0];
+        bool holdOk = HoldHere(input, times[0], startEnergy, holdOks[0], floorOnly[0]);
         foreach (var a in actions0)
         {
           if (a.Mode != InverterModes.force_charge || a.Bulk != bulk || a.TargetSocPct <= input.WhToSoc(startEnergy)) continue;
@@ -647,7 +647,7 @@ public static class BatteryDpPlanner
     if (!actions.Contains(keep))
       return planned;
     var normalFlows = Flows(input, actions[0], pv, totalLoad, energy, fraction);
-    if (keep.Mode == InverterModes.grid_only && !held && floorOnly && !NormalCrossesFloor(input, time, energy))
+    if (keep.Mode == InverterModes.grid_only && !held && !HoldHere(input, time, energy, HoldAllowed(input, time), floorOnly))
       return planned;
     float Rest(Action a)
     {
@@ -780,6 +780,22 @@ public static class BatteryDpPlanner
   /// <param name="slot">Start of the quarter.</param>
   public static bool HoldOnlyAtFloor(SimulationInput input, DateTime slot) =>
     input.EnforcePreferredSoc && input.FixedImportUntilEnd(slot, HorizonEnd(input));
+
+  /// <summary>
+  /// Whether a hold (and a charge storing under 1 %) is allowed at an energy: where a hold may only keep the floor
+  /// (<see cref="HoldOnlyAtFloor"/>) only if normal would cross it, elsewhere the quarter's rule
+  /// (<see cref="HoldAllowed(SimulationInput, DateTime)"/>) — one predicate for the backward pass, the charge-now pick and
+  /// the keep-mode hysteresis (review 2026-12-18: written three times).
+  /// </summary>
+  /// <param name="input">Simulation input.</param>
+  /// <param name="slot">Start of the quarter.</param>
+  /// <param name="energyWh">Energy, Wh.</param>
+  /// <param name="holdAllowed">The quarter's hold rule.</param>
+  /// <param name="floorOnly">Holds only at the floor.</param>
+  /// <param name="quarterFlows">Normal's whole-quarter flows when the caller has them (<see cref="NormalCrossesFloor"/>).</param>
+  internal static bool HoldHere(SimulationInput input, DateTime slot, int energyWh, bool holdAllowed, bool floorOnly,
+    (int Charge, int Discharge, int Import, int Export)? quarterFlows = null) =>
+    floorOnly ? NormalCrossesFloor(input, slot, energyWh, quarterFlows) : holdAllowed;
 
   /// <summary>
   /// Whether normal would end the quarter under the effective floor (<see cref="SimulationInput.GetEffectiveMinSoC"/>),
