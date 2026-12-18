@@ -157,7 +157,8 @@ public class FixedTariffRulesTests
   {
     // The forward pass took each quarter's action from the nearest state: normal ended a few Wh under the floor at the
     // exact energy (2353 Wh → state 2362, normal 2305 there, 2296 from 2353), the plan held there for hours and its cost
-    // carried the floor penalty every quarter (live 2026-11-21 10:30: 0.625 €). Where a hold is allowed it holds.
+    // carried the floor penalty every quarter (live 2026-11-21 10:30: 0.625 €). Where a hold is allowed it holds — since
+    // 2026-12-18 because every quarter is decided at the exact energy (BatteryDpPlanner's Choose), not by a fix-up.
     var snap = Snap(name);
     Assert.True(snap.EnforcePreferredSoc);
     var unmodified = BatteryDpPlanner.Plan(snap.ToInput());   // the snapshot as logged, its own start time

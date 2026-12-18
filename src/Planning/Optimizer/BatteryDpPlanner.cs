@@ -414,7 +414,6 @@ public static class BatteryDpPlanner
     int n = times.Count;
     int states = 100 * DpOptions.StatesPerPercent + 1;
     double whPerState = WhPerState(input, o);
-    int StateOf(int wh) => Math.Clamp((int)Math.Round(wh / whPerState), 0, states - 1);
     // Rounded up, like the floor's energy (SocToWh): a step's whole Wh never lie under its exact position, so its value
     // never blends the step below — at the floor that one carries the floor penalty of every quarter after, and step 48
     // at 1382 Wh (exactly 1382.4) took 0.35 ct per quarter from it (live 2026-11-04 under a fixed price).
@@ -427,16 +426,15 @@ public static class BatteryDpPlanner
     var floorOnly = times.Select(t => HoldOnlyAtFloor(input, t)).ToArray();
 
     // value[i][c][s]: cheapest cost from slot i in state s to the end, c = 1 if the quarter before charged from the grid
-    // (only with a ChargeStartEur or a drift band — PlanEvaluation.ChargeStopUnderBand; else one layer); policy[i][c][s]: the action taken
+    // (only with a ChargeStartEur or a drift band — PlanEvaluation.ChargeStopUnderBand; else one layer)
     int layers = o.ChargeStartEur > 0 || PlanEvaluation.DriftPct(input, input.GetEffectiveMinSoC(), o) > 0 ? 2 : 1;
     int LayerAfter(Action a) => layers > 1 && a.Mode == InverterModes.force_charge ? 1 : 0;
     float StartCost(Action a, int c) => a.Mode == InverterModes.force_charge && c == 0 ? o.ChargeStartEur : 0;
     var value = new float[n + 1][][];
-    var policy = new Action[n][][];
     value[n] = new float[layers][];
     float refill = PlanEvaluation.RefillPrice(input);
-    // The end rule aimed half a state above the preferred minimum: the plan is followed with exact energies from the
-    // nearest state's policy and drifts by up to half a step — aimed at exactly 20 % it ended at 19.9x % and paid the
+    // The end rule aimed half a state above the preferred minimum: the plan followed the nearest state's policy (until
+    // 2026-12-18; the rest is still read between two states) and drifted by up to half a step — aimed at exactly 20 % it ended at 19.9x % and paid the
     // rule's 1 €/% (live 2026-11-07: 5 of 119 quarters, 1.7–9.5 ct). PlanEvaluation judges at exactly the minimum.
     // Under an enforced minimum's drift band the band is the margin: the aim above its edge held a top-up in every plan
     // read at exactly the edge (live 2026-12-16 at 25 %, without the band); a few Wh under it cost a few Wh's share of 1 €/%.
@@ -462,66 +460,89 @@ public static class BatteryDpPlanner
     }
     AddTopUp(n);
 
+    // The quarter's actions (and whether a grid-fed load holds the battery), once per quarter
+    var heldAt = new bool[n];
+    var actionsAt = new List<Action>[n];
+    for (int i = 0; i < n; i++)
+    {
+      var (pv, load, extra) = energies[i];
+      heldAt[i] = input.BatteryHeldForLoad(times[i], pv, load + extra);
+      actionsAt[i] = Actions(input, o, heldAt[i], holdOks[i] || floorOnly[i]);   // at the floor below (per energy)
+    }
+    // The best action of quarter i at an energy and its rest cost, per layer — the backward pass at each state's energy,
+    // the forward pass at the exact energy (review 2026-12-18: the forward pass took the nearest state's policy, and an
+    // action right for the state ended the quarter under the floor from the exact energy — live 2026-11-21 10:30, 0.625 €
+    // floor penalty; a fix-up then turned such a normal into a hold — removed: the same plans with and without it on the snapshots, and
+    // NoPhantomFloorPenalty pins the case).
+    void Choose(int i, int wh, float[] restOut, Action[] actionOut)
+    {
+      var (pv, load, extra) = energies[i];
+      int totalLoad = load + extra;
+      bool held = heldAt[i];
+      var actions = actionsAt[i];
+      int pct = input.WhToSoc(wh);   // whole %: only to skip charge targets at or below it (penalties: the exact SoC)
+      double socExact = Soc.FromWhExact(wh, input.BatteryCapacityWh);
+      var (band, floor) = PlanEvaluation.Penalty(input, socExact, o, InverterModes.normal, times[i]);
+      float floorHeld = PlanEvaluation.Penalty(input, socExact, o, InverterModes.grid_only, times[i]).Floor;   // the drift band
+      float stopPenalty = PlanEvaluation.ChargeStopUnderBand(input, true, InverterModes.grid_only, socExact, o);   // after a charge
+      restOut[0] = restOut[1] = float.MaxValue;
+      actionOut[0] = actionOut[1] = actions[0];
+      var normalFlows = Flows(input, actions[0], pv, totalLoad, wh, fractions[i]);
+      bool holdHere = HoldHere(input, times[i], wh, holdOks[i], floorOnly[i], i == 0 ? null : normalFlows);
+      // Per path (VPP, bulk): the last charge target's flows, and whether the targets above give the same (see below)
+      var lastCharge = new (int, int, int, int)?[2];
+      var capped = new bool[2];
+      foreach (var a in actions)
+      {
+        if (a.Mode == InverterModes.force_charge && a.TargetSocPct <= pct) continue;   // nothing to charge
+        int path = a.Bulk ? 1 : 0;
+        if (a.Mode == InverterModes.force_charge && capped[path]) continue;
+        var flows = Flows(input, a, pv, totalLoad, wh, fractions[i]);
+        if (a.Mode == InverterModes.force_charge && o.PruneEqualCharges)
+        {
+          // A target only caps the charge: once the quarter's limit (power, VPP curve, import cap, capacity) caps it
+          // instead, every higher target has the same flows — and loses the tie to the lower one, which comes first.
+          if (lastCharge[path] == flows) { capped[path] = true; continue; }
+          lastCharge[path] = flows;
+        }
+        var (ch, dis, _, _) = flows;
+        // A "charge" that stores under 1 % is a hold under another name (the battery doesn't discharge): the hold rule
+        // applies to it (2026-11-03: 1–34 Wh force_charge quarters in daylight where the hold was ruled out).
+        if (a.Mode == InverterModes.force_charge && !holdHere && StoresUnderOnePercent(input, ch, fractions[i])) continue;
+        if (a.Mode == InverterModes.grid_only && !held && !holdHere) continue;
+        int next = input.NextEnergyWh(wh, ch, dis);
+        float rest = StepCost(input, o, times[i], a, flows, next, PlanEvaluation.BandApplies(a.Mode) ? band + floor : floorHeld, normalFlows)
+          + ValueAt(value[i + 1][LayerAfter(a)], next);
+        for (int c = 0; c < layers; c++)
+        {
+          float total = rest + StartCost(a, c) + (c == 1 && a.Mode != InverterModes.force_charge ? stopPenalty : 0);
+          if (total < restOut[c] - DpOptions.TieEur) { restOut[c] = total; actionOut[c] = a; }   // a tie goes to the earlier action
+        }
+      }
+    }
+
     var bestRestOf = new float[2];
     var bestActionOf = new Action[2];
     for (int i = n - 1; i >= 0; i--)
     {
       value[i] = new float[layers][];
-      policy[i] = new Action[layers][];
-      for (int c = 0; c < layers; c++) { value[i][c] = new float[states]; policy[i][c] = new Action[states]; }
-      var (pv, load, extra) = energies[i];
-      int totalLoad = load + extra;
-      bool held = input.BatteryHeldForLoad(times[i], pv, totalLoad);
-      bool holdOk = holdOks[i] || floorOnly[i];   // at the floor below (per state)
-      var actions = Actions(input, o, held, holdOk);
+      for (int c = 0; c < layers; c++) value[i][c] = new float[states];
       for (int s = 0; s < states; s++)
       {
-        int wh = WhOf(s);
-        int pct = input.WhToSoc(wh);   // whole %: only to skip charge targets at or below it (penalties: the exact SoC)
-        double socExact = Soc.FromWhExact(wh, input.BatteryCapacityWh);
-        var (band, floor) = PlanEvaluation.Penalty(input, socExact, o, InverterModes.normal, times[i]);
-        float floorHeld = PlanEvaluation.Penalty(input, socExact, o, InverterModes.grid_only, times[i]).Floor;   // the drift band
-        float stopPenalty = PlanEvaluation.ChargeStopUnderBand(input, true, InverterModes.grid_only, socExact, o);   // after a charge
-        bestRestOf[0] = bestRestOf[1] = float.MaxValue;
-        bestActionOf[0] = bestActionOf[1] = actions[0];
-        var normalFlows = Flows(input, actions[0], pv, totalLoad, wh, fractions[i]);
-        bool holdHere = HoldHere(input, times[i], wh, holdOks[i], floorOnly[i], i == 0 ? null : normalFlows);
-        // Per path (VPP, bulk): the last charge target's flows, and whether the targets above give the same (see below)
-        var lastCharge = new (int, int, int, int)?[2];
-        var capped = new bool[2];
-        foreach (var a in actions)
-        {
-          if (a.Mode == InverterModes.force_charge && a.TargetSocPct <= pct) continue;   // nothing to charge
-          int path = a.Bulk ? 1 : 0;
-          if (a.Mode == InverterModes.force_charge && capped[path]) continue;
-          var flows = Flows(input, a, pv, totalLoad, wh, fractions[i]);
-          if (a.Mode == InverterModes.force_charge && o.PruneEqualCharges)
-          {
-            // A target only caps the charge: once the quarter's limit (power, VPP curve, import cap, capacity) caps it
-            // instead, every higher target has the same flows — and loses the tie to the lower one, which comes first.
-            if (lastCharge[path] == flows) { capped[path] = true; continue; }
-            lastCharge[path] = flows;
-          }
-          var (ch, dis, _, _) = flows;
-          // A "charge" that stores under 1 % is a hold under another name (the battery doesn't discharge): the hold rule
-          // applies to it (2026-11-03: 1–34 Wh force_charge quarters in daylight where the hold was ruled out).
-          if (a.Mode == InverterModes.force_charge && !holdHere && StoresUnderOnePercent(input, ch, fractions[i])) continue;
-          if (a.Mode == InverterModes.grid_only && !held && !holdHere) continue;
-          int next = input.NextEnergyWh(wh, ch, dis);
-          float rest = StepCost(input, o, times[i], a, flows, next, PlanEvaluation.BandApplies(a.Mode) ? band + floor : floorHeld, normalFlows)
-            + ValueAt(value[i + 1][LayerAfter(a)], next);
-          for (int c = 0; c < layers; c++)
-          {
-            float total = rest + StartCost(a, c) + (c == 1 && a.Mode != InverterModes.force_charge ? stopPenalty : 0);
-            if (total < bestRestOf[c] - DpOptions.TieEur) { bestRestOf[c] = total; bestActionOf[c] = a; }   // a tie goes to the earlier action
-          }
-        }
-        for (int c = 0; c < layers; c++) { value[i][c][s] = bestRestOf[c]; policy[i][c][s] = bestActionOf[c]; }
+        Choose(i, WhOf(s), bestRestOf, bestActionOf);
+        for (int c = 0; c < layers; c++) value[i][c][s] = bestRestOf[c];
       }
       AddTopUp(i);
     }
+    Action ExactAction(int i, int wh, int layer)
+    {
+      var rest = new float[2];
+      var action = new Action[2];
+      Choose(i, wh, rest, action);
+      return action[layer];
+    }
 
-    // Forwards from the real SoC with exact energies (the policy by the nearest state)
+    // Forwards from the real SoC, each quarter decided at its exact energy (Choose)
     int startEnergy = input.SocToWh(input.StartSocPercent);
     var (pv0, load0, extra0) = energies[0];
     // A charge running now continues without a start cost.
@@ -529,7 +550,6 @@ public static class BatteryDpPlanner
     float stopPenalty0 = PlanEvaluation.ChargeStopUnderBand(input, layer0 == 1, InverterModes.grid_only, Soc.FromWhExact(startEnergy, input.BatteryCapacityWh), o);
     float RestAt(int i, Action a, int energyAfter) => StartCost(a, i == 0 ? layer0 : 0)
       + (i == 0 && a.Mode != InverterModes.force_charge ? stopPenalty0 : 0) + ValueAt(value[i + 1][LayerAfter(a)], energyAfter);
-    int effectiveFloorWh = input.SocToWh(input.GetEffectiveMinSoC());
     (List<DpSlot> Slots, int End) Forward(Action? first)
     {
       var list = new List<DpSlot>(n);
@@ -537,21 +557,10 @@ public static class BatteryDpPlanner
       for (int i = 0; i < n; i++)
       {
         var (pv, load, extra) = energies[i];
-        var a = i == 0 ? first ?? FirstAction(input, o, policy[0][layer0][StateOf(energy)], times[0], pv, load + extra, energy, fractions[0], (act, e) => RestAt(0, act, e))
-          : policy[i][layer][StateOf(energy)];
+        var a = i == 0 ? first ?? FirstAction(input, o, ExactAction(0, energy, layer0), times[0], pv, load + extra, energy, fractions[0], (act, e) => RestAt(0, act, e))
+          : ExactAction(i, energy, layer);
         var (ch, dis, imp, exp) = Flows(input, a, pv, load + extra, energy, fractions[i]);
         int next = input.NextEnergyWh(energy, ch, dis);
-        // The action comes from the nearest state; at the exact energy it may end the quarter under the floor where it
-        // didn't from the state (2353 Wh → state 2362 Wh: normal ended at 2305 there, at 2296 from 2353) — the plan then
-        // sat a few Wh under the floor for hours and its exact cost carried the floor penalty every quarter (live
-        // 2026-11-21 10:30: 0.625 €). Where a hold is allowed, the hold (not a charge, not a forced first action).
-        if ((i > 0 || first is null) && a.Mode is InverterModes.normal or InverterModes.feedin_priority
-            && energy >= effectiveFloorWh && next < effectiveFloorWh && (floorOnly[i] || holdOks[i]))
-        {
-          a = new Action(InverterModes.grid_only, false, 0);
-          (ch, dis, imp, exp) = Flows(input, a, pv, load + extra, energy, fractions[i]);
-          next = input.NextEnergyWh(energy, ch, dis);
-        }
         list.Add(new DpSlot(times[i], input.WhToSoc(energy), a.Mode, a.Bulk, a.Mode == InverterModes.force_charge ? a.TargetSocPct : 0, imp, exp, ch, dis,
           BatteryValueOf(input, value[i + 1][LayerAfter(a)], next, ValueAt), energy));
         energy = next;

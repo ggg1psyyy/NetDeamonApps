@@ -1871,7 +1871,10 @@ up to half a step. Aimed at exactly the preferred minimum, a plan ended at 19.9x
 starts a charge now (`ChargeNowEur`). The DP's own end value now applies the rule half a state higher; `PlanEvaluation`
 still judges at exactly the minimum. Replayed: 5 → 0 shortfalls, ~0.1 ct per plan (max 1.7) for the few Wh more at the
 end. Tried and dropped: choosing each quarter's action at the exact energy (0.6 ct dearer over 30 snapshots), a tolerance
-in the rule itself (2 shortfalls left, plans aimed at 19.75 %).
+in the rule itself (2 shortfalls left, plans aimed at 19.75 %). Since 2026-12-18 the forward pass does decide at the exact
+energy — with the backward pass's own choice (one function for both): 0.4 ct cheaper over the 26 snapshots in `Data/`
+(5 cheaper, 1 dearer by 0.01 ct, no floor penalty or shortfall). The half-state aim stays: the rest is still read
+between two states.
 
 ### The tank model is learned after the start, not in it
 
@@ -2077,7 +2080,7 @@ a substitute for their mode forgot.
   energy counter reads through `CounterReader` like the other counters. The import cap's quarter budget was written
   twice, `MonthPeakTracker.Restore` repeated `Observe`; without an import counter a shave restored after a restart never
   ended. The DP priced a quarter in three copies (backward pass, charge-now pick, keep-mode) — `StepCost`; its hold rule too —
-  `HoldHere` (the forward pass's floor fix-up keeps its own). The price
+  `HoldHere`. The price
   limit is checked against the price paid in both planners (`SimulationInput.PaidPriceOrMean`,
   `EnergySimulator.UnderPriceLimit`): on the load-planning input (the market's prices place the loads under the fixed
   tariff) both bought the top-up in the market's cheap quarters at a fixed price over the limit.
@@ -2090,4 +2093,14 @@ a substitute for their mode forgot.
 - **One cleaned load history.** The average forecast (the fallback, and the weather model's base) took every logged
   hour, the weather model dropped impossible ones (`LoadHour.FromRow`: negative, the parts above their total). Now both
   read through it; on the live DB 45 of 19 771 rows are dropped, all too old to move today's profile (Δ 0 Wh per hour).
+- **The forward pass decides at the exact energy.** It took the nearest state's policy; an action right for the state
+  could end the quarter under the floor from the exact energy (live 2026-11-21 10:30), and a fix-up turned such a normal
+  into a hold. Now the backward pass's choice (`Choose`) runs at the exact energy in every quarter: the fix-up never fires
+  (the same plans with and without it on the 26 snapshots — removed; on the old forward pass without it
+  `NoPhantomFloorPenalty` fails for 2026-11-17 18:00 and 2026-11-21 10:30, with `Choose` it passes), 0.4 ct cheaper over the 26 snapshots (5 cheaper, 1 dearer by 0.01 ct), the running
+  quarter's mode, reason and path unchanged on all; five plans charge in the same quarters with the energy spread
+  differently (2026-11-02 12:15 also moves tomorrow 22:00's hold within the same price: two more mode changes 27 h ahead,
+  same cost), one charges tomorrow two quarters longer on VPP (2026-11-07 09:45); the steered paths per block (VPP/bulk)
+  otherwise identical. Not done: starting from the reading + 0.5 % (the live
+  rules compare the whole-% reading — a question for the user).
 
