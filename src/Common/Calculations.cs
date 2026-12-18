@@ -112,7 +112,7 @@ namespace NetDeamon.apps
       {
         float current = readings[i];
         if (current >= reference) { total += current - reference; reference = current; }
-        else if (current < reference * 0.9f && !ReturnsTo(readings, i + 1, reference * 0.9f))
+        else if (current < reference * ResetBelow && !ReturnsTo(readings, i + 1, reference * ResetBelow))
         { total += current; reference = current; }
       }
       return total;
@@ -120,6 +120,10 @@ namespace NetDeamon.apps
 
     /// <summary>Readings a meter has to get back to its level in for a drop to be a glitch, not a reset (<see cref="CounterIncrease"/>).</summary>
     public const int GlitchLookahead = 5;
+
+    /// <summary>A meter's drop below this share of its level is a reset (or a glitch), smaller drops are noise
+    /// (<see cref="CounterIncrease"/>, <see cref="CounterReader"/>).</summary>
+    public const float ResetBelow = 0.9f;
 
     /// <summary>Whether a meter gets back to a level within <see cref="GlitchLookahead"/> readings.</summary>
     /// <param name="readings">Meter readings.</param>
@@ -134,6 +138,42 @@ namespace NetDeamon.apps
   }
 
   /// <summary>Battery state of charge (%) and energy (Wh).</summary>
+  /// <summary>
+  /// A meter read one reading at a time (the live counters): each reading's increase, by the rule of
+  /// <see cref="Energy.CounterIncrease"/> — a drop below 90 % of the base is a reset only if the next reading stays
+  /// down, a glitch if it's back near the level (one reading of look-ahead); smaller drops are noise. Read pairwise, a
+  /// counter that blipped to 0 and back read as a reset and then booked its whole day's total again (review 2026-12-18:
+  /// the cost tracker's import, export and battery counters). Limit: a reset from a total smaller than the new day's
+  /// next reading (a counter reset at under one step) reads as a glitch — that little is lost.
+  /// </summary>
+  public sealed class CounterReader
+  {
+    private float _base = float.NaN;   // the last reading that counted; none yet
+    private float? _drop;                // a drop's reading, not confirmed yet
+
+    /// <summary>The increase since the last reading that counted; 0 for the first reading and while a drop is unconfirmed.
+    /// A drop is confirmed by a different reading still down — the same one read again (a reader called every cycle)
+    /// confirms nothing.</summary>
+    /// <param name="reading">The meter's reading.</param>
+    public float Next(float reading)
+    {
+      if (float.IsNaN(_base)) { _base = reading; return 0; }
+      if (reading >= _base) { _drop = null; return Take(reading); }
+      if (reading >= _base * Energy.ResetBelow) { _drop = null; return 0; }   // noise (or a glitch back near the level)
+      if (_drop is not { } d || reading == d) { _drop = reading; return 0; }   // wait for another reading
+      _drop = null;                                                            // still down: a reset, counted from 0
+      _base = reading;
+      return reading;
+    }
+
+    private float Take(float reading)
+    {
+      float increase = reading - _base;
+      _base = reading;
+      return increase;
+    }
+  }
+
   public static class Soc
   {
     /// <summary>Energy of a state of charge.</summary>

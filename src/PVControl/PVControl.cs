@@ -1266,15 +1266,24 @@ namespace NetDeamon.apps.PVControl
 
       double maxA = PVCC_Config.MaxBatteryChargePower;
       var running = _house.SchedulableLoads.Where(l => l.ChargeNow).ToList();
+      // Short dropouts bridged with the last good reading (as the SoC's); longer, the guard is blind.
+      int? Reading(NetDaemon.HassModel.Entities.Entity? e) => e is not null && e.TryGetStateValue(out int w) ? w : null;
+      _gridReading.Update(now, Reading(PVCC_Config.CurrentGridPowerEntity));
+      _houseReading.Update(now, Reading(PVCC_Config.CurrentHouseLoadEntity));
+      _pvReading.Update(now, Reading(PVCC_Config.CurrentPVPowerEntity));
+      int? Held(HeldReading r) => r.IsStale(now) ? null : r.Value;
+      int? gridW = Held(_gridReading), houseW = Held(_houseReading), pvW = Held(_pvReading);
+      string? blind = ImportCap.ImportCapGuard.MissingReadings(("grid", gridW), ("house load", houseW), ("PV", pvW));
       _importCap = PVCC_Config.MaxGridImportW <= 0
         ? new ImportCap.GuardDecision(maxA, false, int.MaxValue, int.MaxValue, 0, "import cap off")
+        : blind is not null ? ImportCap.ImportCapGuard.Blind(_importCap, blind, maxA)
         : ImportCap.ImportCapGuard.Decide(new ImportCap.GuardInput(
             CapW: PVCC_Config.MaxGridImportW,
             ElapsedSeconds: _quarterImport.ElapsedSeconds(now),
             ImportedWh: _quarterImport.ImportedWh,
-            GridImportW: PVCC_Config.CurrentGridPowerEntity.TryGetStateValue(out int grid) ? Math.Max(0, -grid) : 0,
-            HouseLoadW: PVCC_Config.CurrentHouseLoadEntity.TryGetStateValue(out int house) ? house : 0,
-            PvW: PVCC_Config.CurrentPVPowerEntity.TryGetStateValue(out int pv) ? pv : 0,
+            GridImportW: Math.Max(0, -gridW!.Value),
+            HouseLoadW: houseW!.Value,
+            PvW: pvW!.Value,
             ExtraLoadsW: _house.SchedulableLoads.Sum(l => l.PowerAverage?.GetAverage() ?? 0),
             ExtraLoadsOn: running.Count > 0,
             ExtraLoadsNominalW: running.Sum(l => l.LearnedPowerW),
@@ -1318,6 +1327,15 @@ namespace NetDeamon.apps.PVControl
     private HealthLevel? _lastHealthLevel;
     private int _cycleFailures;
     private string? _lastCycleError;
+    /// <summary>When a cycle last published its inverter command (the health sensor's <c>last_cycle</c>): HA's stale
+    /// guards key on it — the inverter sync's command_ok/stale_manual, the import limit's fallback, the stopped alarm. A
+    /// cycle that threw before it doesn't count: the health status published after it as a fresh cycle kept HA
+    /// re-applying the last command while PVControl failed every cycle (review 2026-12-18). Set in the cycle
+    /// (<see cref="ScheduledOperationsCore"/>), not unit tested: it needs the HA/MQTT publication.</summary>
+    private DateTime? _lastOkCycle;
+    /// <summary>The import cap's live readings, held through short dropouts (<see cref="ImportCap.ImportCapGuard.ReadingHold"/>).</summary>
+    private readonly HeldReading _gridReading = new(ImportCap.ImportCapGuard.ReadingHold), _houseReading = new(ImportCap.ImportCapGuard.ReadingHold),
+      _pvReading = new(ImportCap.ImportCapGuard.ReadingHold);
     private DateTime _lastHourlyRowCheck;
     private DateTime? _lastHourlyRow;
 
@@ -1418,7 +1436,7 @@ namespace NetDeamon.apps.PVControl
       {
         summary = status.Issues.Count == 0 ? "All checks ok" : string.Join("; ", status.Issues.Select(i => i.Message)),
         issues = status.Issues.Select(i => new { key = i.Key, level = i.Level.ToString(), message = i.Message, since = i.Since.ToISO8601() }).ToList(),
-        last_cycle = now.ToISO8601(),
+        last_cycle = _lastOkCycle?.ToISO8601(),   // the last cycle that published its command, not this publication
         version = AppVersion.Of(GetType().Assembly),
       });
       await PVCC_EntityManager.SetStateAsync(_healthEntity.EntityId, status.Level.ToString());
@@ -1462,6 +1480,14 @@ namespace NetDeamon.apps.PVControl
       if (_house.Battery.IsSoCUnavailable(now))
       {
         await PublishSoCUnavailableAsync(now);
+        _lastOkCycle = now;
+        _house.Prices.UpdatePriceList(now);   // the cost log's prices (replanned once the SoC is back)
+        // What doesn't decide from the battery runs on: the import cap's and off-grid's pause reaches the loads' switches
+        // (it didn't: the cap decided but the EV ran on) — only the pause, nothing is switched on from a stale plan —,
+        // the tariff roll, the cost log (else one row booked several quarters at one price after the outage).
+        await PauseLoadsAsync(now);
+        await RollTariffsAsync(now);
+        await LogCostsAsync(now);
         return;
       }
       if (_socUnavailableLogged)
@@ -1507,6 +1533,7 @@ namespace NetDeamon.apps.PVControl
       // lookup behind the mode sensor's charge attributes and the need-to-charge sensor.
       var charge = PlannedGridCharge(now);
       await PublishModeAsync(inverterState, charge, now);
+      _lastOkCycle = now;
       await PublishLoadsAsync(now);
       await ActAndPublishWarmWaterAsync(now);
       await PublishBatteryAsync(now);
@@ -1563,12 +1590,28 @@ namespace NetDeamon.apps.PVControl
 
     /// <summary>The schedulable loads' charge_now switches and their plan attributes.</summary>
     /// <param name="now">Current time.</param>
+    /// <summary>While the SoC is unavailable (no planning): a running load the import cap or an off-grid phase pauses is
+    /// switched off — the same rule as <see cref="PublishLoadsAsync"/>, nothing switched on.</summary>
+    /// <param name="now">Current time.</param>
+    private async Task PauseLoadsAsync(DateTime now)
+    {
+      foreach (var load in _house.SchedulableLoads.Where(CapPaused))
+      {
+        load.ObserveSwitch(false, now);
+        await PVCC_EntityManager.SetStateAsync(load.ChargeNowEntity.EntityId, "OFF");
+      }
+    }
+
+    /// <summary>Whether the import cap — or an off-grid phase (OffGridTracker) — pauses a running load on top of its plan.</summary>
+    /// <param name="load">The load.</param>
+    private bool CapPaused(Managers.SchedulableLoadRuntime load) => load.ChargeNow && (_importCap.PauseExtraLoads || _offGrid.Paused);
+
     private async Task PublishLoadsAsync(DateTime now)
     {
       foreach (var load in _house.SchedulableLoads)
       {
         // The import cap — or an off-grid phase (OffGridTracker) — pauses a running load on top of its plan (the plan itself stays).
-        bool capPaused = load.ChargeNow && (_importCap.PauseExtraLoads || _offGrid.Paused);
+        bool capPaused = CapPaused(load);
         string? pausedBy = !capPaused ? null : _offGrid.Paused ? $"Off-grid: paused ({_offGrid.Reason})" : $"Import cap: paused ({_importCap.Reason})";
         load.ObserveSwitch(load.ChargeNow && !capPaused, now);
         await PVCC_EntityManager.SetStateAsync(load.ChargeNowEntity.EntityId, load.ChargeNow && !capPaused ? "ON" : "OFF");

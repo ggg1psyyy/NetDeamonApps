@@ -419,4 +419,27 @@ public class PriceListTests
     Assert.Equal(InverterModes.normal, fallback.Mode);
     Assert.Equal(ForceChargeReasons.NoPrices, fallback.ModeReason);
   }
+
+  [Theory]
+  [InlineData(24)]
+  [InlineData(25)]
+  public void LiveRules_EverySubstituteForThePlan_HeldAtTheEnforcedMinimum(int soc)
+  {
+    // Review 2026-12-18: each live substitute for the plan's mode forgot the enforced minimum in turn (the grid load's
+    // release, live 2026-12-18 01:30/03:26 at 24 %). The chain ends with FloorHold: whatever substitutes, a deficit holds.
+    var planNormal = new InverterState(InverterModes.normal);
+    var gridLoadHold = new InverterState(InverterModes.grid_only, ForceChargeReasons.LoadFromGrid);
+    var charge = new InverterState(InverterModes.force_charge, ForceChargeReasons.PreferredMinimum);
+    foreach (var (planned, priceNow, drawing) in new[] { (charge, false, true), (gridLoadHold, true, false), (planNormal, true, true) })
+    {
+      var s = HouseEnergy.LiveRules(planned, priceNow, drawing, enforced: true, soc, floorPct: 25, deficit: true);
+      Assert.Equal((InverterModes.grid_only, ForceChargeReasons.PreferredMinimum), (s.Mode, s.ModeReason));
+      // with PV surplus, or not enforced, the substitutes as they were
+      Assert.Equal(InverterModes.normal, HouseEnergy.LiveRules(planned, priceNow, drawing, true, soc, 25, deficit: false).Mode);
+      Assert.Equal(InverterModes.normal, HouseEnergy.LiveRules(planned, priceNow, drawing, false, soc, 25, deficit: true).Mode);
+    }
+    // above the minimum the substitutes stay; a charge with prices stays a charge
+    Assert.Equal(InverterModes.normal, HouseEnergy.LiveRules(planNormal, true, true, true, 26, 25, true).Mode);
+    Assert.Equal(charge, HouseEnergy.LiveRules(charge, true, true, true, soc, 25, true));
+  }
 }

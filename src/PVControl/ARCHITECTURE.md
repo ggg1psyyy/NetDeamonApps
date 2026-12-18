@@ -2039,3 +2039,27 @@ band — euros apart in `saving_eur` during every top-up. Now it is a rule of th
 only in the quarter it stops in (the DP knows the quarter before charged from its charge layer). The top-up's target
 keeps its half-state margin under the band (restored as before the band; no failure was reproduced without it).
 
+## Review 2026-12-18: live substitutes, blind readings, counters
+
+A code review after the drift-band fixes found the same pattern in several live paths: a rule the planners keep that
+a substitute for their mode forgot.
+- **The enforced minimum is the last word** (`LoadSchedulingDecision.FloorHold`, at the end of
+  `HouseEnergy.ProposedStateAt`): at or under it, with the house taking more than PV gives, normal or feed-in is held.
+  The planners keep it; the substitutes didn't — the grid-load release (live 2026-12-18), no prices (normal), the
+  keep-running minute at a quarter change. One check after all of them instead of one per substitute. With PV surplus
+  the mode stays (nothing is discharged); a user override and the bug-fix kick are outside it. While the SoC itself is
+  unavailable the inverter runs its own normal as before — the floor can't be known then.
+- **`last_cycle` is when a cycle last published its inverter command.** The health sensor was published after every
+  cycle, also one that threw, with a fresh `last_cycle`: HA's stale guards (the sync's `command_ok`/`stale_manual`, the import limit's
+  fallback, the stopped alarm) saw a running PVControl and kept re-applying the last command while every cycle failed.
+- **SoC unavailable stops only the battery's decisions.** The cycle returned early: the import cap's and off-grid's
+  pause never reached the EV's switch, the cost log booked several quarters at one price afterwards. Now the pause
+  switches loads off (nothing is switched on from a stale plan), the tariff roll and the cost log run on.
+- **A missing reading is bridged, then the import cap is blind.** Read as 0 W, a missing house load gave the battery the
+  most room and never paused the EV. The three readings are held for 2 min (their dropouts: 16 each in 14 days, mostly
+  1–20 s, at most 72 s); longer, the extra loads are paused, the battery keeps its last charge limit, no shave — the loads are what the cap can
+  switch; what to do with the battery while blind is a choice, not a measurement.
+- **Counters read one at a time follow the batch rule** (`CounterReader`, `Energy.CounterIncrease`'s rule with one
+  reading of look-ahead): read pairwise, a blip to 0 and back was a reset and then the whole day again — the cost
+  tracker's import, export and battery counters had no guard (the cost meters had a step cap).
+

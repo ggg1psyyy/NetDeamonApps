@@ -12,6 +12,28 @@ namespace NetDeamonApps.Tests;
 /// </summary>
 public class ImportCapTests
 {
+  [Fact]
+  public void Guard_AReadingMissing_Bridged_ThenBlind_LoadsPaused()
+  {
+    // Review 2026-12-18: a missing house load or grid reading read as 0 W gave the battery the most room and never paused
+    // the EV — exactly when the guard couldn't see. Now: bridged for ReadingHold, then the loads paused, the battery as last.
+    Assert.Null(ImportCapGuard.MissingReadings(("grid", -2000), ("house load", 900), ("PV", 0)));
+    Assert.Equal("house load, PV", ImportCapGuard.MissingReadings(("grid", -2000), ("house load", null), ("PV", null)));
+    var r = new HeldReading(ImportCapGuard.ReadingHold);
+    var t = new DateTime(2026, 12, 18, 12, 0, 0);
+    r.Update(t, 900);
+    r.Update(t.AddSeconds(72), null);                       // the longest dropout in 14 days: still bridged
+    Assert.False(r.IsStale(t.AddSeconds(72)));
+    Assert.True(r.IsStale(t.AddMinutes(3)));
+    var last = new GuardDecision(8, false, 100, 9000, 9.7, "no limit needed", ShaveLimitW: 4000, ShaveNeedW: 1500, NetDemandW: 9500);
+    var blind = ImportCapGuard.Blind(last, "house load", 30);
+    Assert.Equal((8d, true, 9000), (blind.ChargeLimitA, blind.PauseExtraLoads, blind.AllowedW));
+    Assert.Equal((0, int.MaxValue, 0), (blind.ShaveNeedW, blind.ShaveLimitW, blind.NetDemandW));   // no shave from an old picture
+    Assert.Contains("house load unavailable", blind.Reason);
+    var first = ImportCapGuard.Blind(default, "grid", 30);   // no decision yet: no battery limit, loads paused
+    Assert.Equal((30d, true), (first.ChargeLimitA, first.PauseExtraLoads));
+  }
+
   static readonly DateTime T0 = new(2026, 10, 25, 9, 30, 0);
 
   // ── PriorityCounter ──────────────────────────────────────────────────────────────────

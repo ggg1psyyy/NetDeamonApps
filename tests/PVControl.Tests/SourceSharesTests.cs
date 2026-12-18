@@ -101,12 +101,14 @@ public class SourceSharesTests
   {
     // Live 2026-10-21: the battery input counter (1.3 kWh, read in Wh as 1300) was taken as kWh —
     // every 0.1-kWh step counted as 100 kWh and swung the average between grid price and 0.
-    float last = float.NaN;
-    Assert.Equal(0f, CostTracker.CounterDeltaKwh(ref last, 1200));        // first reading: baseline
-    Assert.Equal(0.1f, CostTracker.CounterDeltaKwh(ref last, 1300), 4);   // 0.1 kWh, not 100
-    Assert.Equal(0.1f, CostTracker.CounterDeltaKwh(ref last, 100), 4);    // midnight reset: the new day's first 0.1 kWh counts (Energy.CounterIncrease)
-    Assert.Equal(0.1f, CostTracker.CounterDeltaKwh(ref last, 200), 4);    // counts on from the new day
+    var c = new CounterReader();
+    Assert.Equal(0f, CostTracker.CounterDeltaKwh(c, 1200));        // first reading: baseline
+    Assert.Equal(0.1f, CostTracker.CounterDeltaKwh(c, 1300), 4);   // 0.1 kWh, not 100
+    Assert.Equal(0f, CostTracker.CounterDeltaKwh(c, 100));         // a drop: waits for the next reading
+    Assert.Equal(0.2f, CostTracker.CounterDeltaKwh(c, 200), 4);    // still down: midnight reset, the new day's 0.2 kWh
+    Assert.Equal(0.1f, CostTracker.CounterDeltaKwh(c, 300), 4);    // counts on from the new day
   }
+
 
   [Fact]
   public void CounterBooking_UnavailableCounter_KeepsTheTotalAndBooksNothing()

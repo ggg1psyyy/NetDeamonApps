@@ -55,7 +55,7 @@ namespace NetDeamon.apps.PVControl.Managers
     /// <param name="savedEur">The saved total.</param>
     public void Restore(float savedEur) => Total.Seed(savedEur);
 
-    private float _lastKwh = float.NaN;   // none yet: the first reading after a start books nothing
+    private readonly CounterReader _counter = new();   // the first reading after a start books nothing
 
     /// <summary>The largest plausible counter step of a consumer: 2 h at its highest power, kWh.</summary>
     /// <param name="maxPowerW">The consumer's highest power in W.</param>
@@ -67,8 +67,8 @@ namespace NetDeamon.apps.PVControl.Managers
     /// <returns>kWh booked, and the step that was skipped as implausible (0 if none).</returns>
     public (float BookedKwh, float SkippedKwh) Book(float counterWh, float pricePerKwh)
     {
-      float diff = CostTracker.CounterDeltaKwh(ref _lastKwh, counterWh);
-      // A counter that blips to 0 and back reads as a reset, then the whole total as one step.
+      float diff = CostTracker.CounterDeltaKwh(_counter, counterWh);
+      // A step no consumer can make (a counter unavailable for hours and replaced, a jump): skipped.
       if (diff > MaxStepKwh(Config.MaxPowerW)) return (0, diff);
       Total.Add(diff * pricePerKwh);
       return (diff, 0);

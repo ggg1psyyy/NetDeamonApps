@@ -238,6 +238,35 @@ public class FixedTariffRulesTests
     Assert.All(plan.Slots, s => Assert.True(s.EnergyWh >= floorWh - 2, $"{s.Time:dd HH:mm} {s.EnergyWh}"));
   }
 
+  /// <summary>Every live snapshot planned under an enforced minimum (2026-11-17 … 2026-12-17).</summary>
+  public static TheoryData<string> EnforcedSnapshots() => new(Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Data"), "forecast_snapshot_*.json.gz")
+    .Select(f => Path.GetFileName(f)["forecast_snapshot_".Length..^".json.gz".Length])
+    .Where(n => Snap(n).EnforcePreferredSoc).OrderBy(n => n));
+
+  [Theory]
+  [MemberData(nameof(EnforcedSnapshots))]
+  public void Enforced_TheBatteryNeverDeliversUnderTheMinimum_AnySnapshot(string name)
+  {
+    // The structural rule behind the 2026-12-16/18 fixes: under an enforced minimum no quarter of the plan discharges
+    // the battery under it — from under, at and just above it, from the recorded mode. (Live, LoadSchedulingDecision.FloorHold
+    // keeps the same for every substitute of the plan's mode.)
+    var snap = Snap(name);
+    foreach (int delta in new[] { -1, 0, 1 })
+    {
+      var s = snap with { StartSocPercent = snap.PreferredMinSocPercent + delta };
+      var input = s.ToInput();
+      var plan = BatteryDpPlanner.Plan(input, s.Options);
+      int floorWh = input.SocToWh(input.GetEffectiveMinSoC());
+      for (int i = 0; i < plan.Slots.Count; i++)
+      {
+        var slot = plan.Slots[i];
+        int next = i + 1 < plan.Slots.Count ? plan.Slots[i + 1].EnergyWh : plan.EndEnergyWh;
+        if (next < slot.EnergyWh - 2)   // the battery delivered in this quarter
+          Assert.True(next >= floorWh - 2, $"{name} from {s.StartSocPercent} %: {slot.Time:dd HH:mm} {slot.Mode} {slot.EnergyWh} → {next} Wh, floor {floorWh}");
+      }
+    }
+  }
+
   [Fact]
   public void ChargeStopUnderBand_OnlyWhereAChargeStopsUnderTheMinimumPlusTheBand()
   {

@@ -108,11 +108,31 @@ public class LoadSchedulingDecisionTests
     var charge = new InverterState(InverterModes.force_charge, ForceChargeReasons.GoingUnderAbsoluteMinima);
     Assert.Equal(floorHold, LoadSchedulingDecision.LiveLoadHold(floorHold, false));
     Assert.Equal(charge, LoadSchedulingDecision.LiveLoadHold(charge, false));
-    // Live 2026-12-18 01:30/03:26 (enforced 25 %, at 24 %): the EV's grid session not drawing — held for the floor, not normal.
-    var atFloor = LoadSchedulingDecision.LiveLoadHold(hold, fromGridLoadDrawing: false, atEnforcedFloor: true);
-    Assert.Equal((InverterModes.grid_only, ForceChargeReasons.AbsoluteMinimum), (atFloor.Mode, atFloor.ModeReason));
-    Assert.Equal(hold, LoadSchedulingDecision.LiveLoadHold(hold, fromGridLoadDrawing: true, atEnforcedFloor: true));
-    Assert.Equal(charge, LoadSchedulingDecision.LiveLoadHold(charge, false, atEnforcedFloor: true));
+  }
+
+  [Theory]
+  [InlineData(InverterModes.normal, ForceChargeReasons.None)]        // LiveLoadHold's release (live 2026-12-18 01:30/03:26: the EV not drawing, 24 %)
+  [InlineData(InverterModes.normal, ForceChargeReasons.NoPrices)]    // no import price
+  [InlineData(InverterModes.feedin_priority, ForceChargeReasons.None)]
+  public void FloorHold_EveryDeliveringModeAtAnEnforcedMinimum_Held(InverterModes mode, ForceChargeReasons reason)
+  {
+    var s = new InverterState(mode, reason, true, false);
+    var held = LoadSchedulingDecision.FloorHold(s, enforced: true, socPct: 24, floorPct: 25, deficit: true);
+    Assert.Equal((InverterModes.grid_only, ForceChargeReasons.PreferredMinimum, true, false),
+      (held.Mode, held.ModeReason, held.BatteryChargeEnable, held.ExportAllowed));
+    Assert.Equal(InverterModes.grid_only, LoadSchedulingDecision.FloorHold(s, true, 25, 25, true).Mode);   // at it
+    Assert.Equal(s, LoadSchedulingDecision.FloorHold(s, true, 26, 25, true));       // above it
+    Assert.Equal(s, LoadSchedulingDecision.FloorHold(s, true, 24, 25, false));      // PV surplus: nothing discharged
+    Assert.Equal(s, LoadSchedulingDecision.FloorHold(s, false, 24, 25, true));      // not enforced: the absolute minimum is the inverter's
+  }
+
+  [Fact]
+  public void FloorHold_ChargesHoldsAndTheKickStay()
+  {
+    foreach (var s in new[] { new InverterState(InverterModes.force_charge, ForceChargeReasons.PreferredMinimum),
+                              new InverterState(InverterModes.grid_only, ForceChargeReasons.LoadFromGrid),
+                              new InverterState(InverterModes.force_discharge, ForceChargeReasons.BugFixMode) })
+      Assert.Equal(s, LoadSchedulingDecision.FloorHold(s, true, 24, 25, true));
   }
 }
 

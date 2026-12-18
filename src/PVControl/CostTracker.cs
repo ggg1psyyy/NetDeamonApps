@@ -17,9 +17,7 @@ public class CostTracker
 
   private float _batteryAvgCostPerKwh;
   // Last readings of the daily energy counters, kWh; NaN until the first reading.
-  private float _lastBatteryInputEnergyKwh = float.NaN;
-  private float _lastImportEnergySum = float.NaN;
-  private float _lastExportEnergySum = float.NaN;
+  private readonly CounterReader _batteryInput = new(), _import = new(), _exportCounter = new();
 
   // ── Cost sums: kept here (RunningTotal, saved by the TotalStore), the sensors only show them ──
   /// <summary>Set by PVControl after entity registration.</summary>
@@ -79,11 +77,11 @@ public class CostTracker
     if (PVCC_Config.DailyExportEnergyEntity is null || PVCC_Config.DailyImportEnergyEntity is null)
       throw new NullReferenceException("DailyEnergyEntities not available");
     if (PVCC_Config.DailyExportEnergyEntity.TryGetStateValue(out float exportWh))
-      CounterDeltaKwh(ref _lastExportEnergySum, exportWh);
+      CounterDeltaKwh(_exportCounter, exportWh);
     if (PVCC_Config.DailyImportEnergyEntity.TryGetStateValue(out float importWh))
-      CounterDeltaKwh(ref _lastImportEnergySum, importWh);
+      CounterDeltaKwh(_import, importWh);
     if (PVCC_Config.BatteryInputEnergyEntity?.TryGetStateValue(out float batteryInputWh) == true)
-      CounterDeltaKwh(ref _lastBatteryInputEnergyKwh, batteryInputWh);
+      CounterDeltaKwh(_batteryInput, batteryInputWh);
   }
 
   /// <summary>Adds an amount to a sum (it waits on top while the sum's start value isn't known).</summary>
@@ -122,7 +120,7 @@ public class CostTracker
   /// <param name="importPrices">Gross import prices.</param>
   public async Task OnBatteryInputEnergyChangedAsync(float batteryInputWh, SourceShares sources, PriceList importPrices)
   {
-    float deltaKwh = CounterDeltaKwh(ref _lastBatteryInputEnergyKwh, batteryInputWh);
+    float deltaKwh = CounterDeltaKwh(_batteryInput, batteryInputWh);
     if (deltaKwh <= 0) return;
 
     // A share the split can't place counts at the battery's own cost (leaves the average as is).
@@ -155,7 +153,7 @@ public class CostTracker
   /// <param name="exportPrices">Gross export prices.</param>
   public async Task OnExportEnergyChangedAsync(float export, PriceList exportPrices)
   {
-    float diff = CounterDeltaKwh(ref _lastExportEnergySum, export);
+    float diff = CounterDeltaKwh(_exportCounter, export);
     if (diff > 0)
     {
       Add(_export, SumExportEarningsEntity, diff * exportPrices.GetPriceOrMean(DateTime.Now));
@@ -170,7 +168,7 @@ public class CostTracker
   /// <param name="networkOnlyPrice">Current network fee incl. tax, €/kWh.</param>
   public async Task OnImportEnergyChangedAsync(float import, PriceList importPrices, float energyOnlyPrice, float networkOnlyPrice)
   {
-    float diff = CounterDeltaKwh(ref _lastImportEnergySum, import);
+    float diff = CounterDeltaKwh(_import, import);
     if (diff > 0)
     {
       Add(_importBrutto, SumImportCostBruttoEntity, diff * importPrices.GetPriceOrMean(DateTime.Now));
@@ -180,18 +178,11 @@ public class CostTracker
     }
   }
 
-  /// <summary>Energy since the last reading of a daily counter — the one conversion for all three counters,
-  /// resets and glitches as for every meter (<see cref="Energy.CounterIncrease"/>: the reading after the midnight reset counts from 0).</summary>
-  /// <param name="lastKwh">Last reading in kWh (NaN = none yet); set to this reading.</param>
+  /// <summary>A counter's increase since its last reading, kWh (<see cref="CounterReader"/>: resets and glitches).</summary>
+  /// <param name="counter">The counter's reader.</param>
   /// <param name="counterWh">This reading in Wh (the base unit of <see cref="Extensions.TryGetStateValue{T}"/>).</param>
   /// <returns>kWh since the last reading; 0 for the first reading.</returns>
-  public static float CounterDeltaKwh(ref float lastKwh, float counterWh)
-  {
-    float kwh = counterWh / 1000;
-    float diff = float.IsNaN(lastKwh) ? 0 : Energy.CounterIncrease([lastKwh, kwh]);
-    lastKwh = kwh;
-    return diff;
-  }
+  public static float CounterDeltaKwh(CounterReader counter, float counterWh) => counter.Next(counterWh / 1000);
 
   /// <summary>
   /// Booking of a total counter in the cost log (import, export): the total to store and the increase

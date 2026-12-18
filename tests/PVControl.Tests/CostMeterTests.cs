@@ -28,12 +28,12 @@ public class CostMeterTests
   {
     var m = Meter();
     m.Book(123_700, 0.5f);
-    Assert.Equal(0f, m.Book(0, 0.5f).BookedKwh);          // reads as a reset: books the 0 since it
-    var (booked, skipped) = m.Book(123_800, 0.5f);        // the whole total as one step: a glitch
-    Assert.Equal(0f, booked);
-    Assert.Equal(123.8f, skipped, 3);
+    Assert.Equal(0f, m.Book(0, 0.5f).BookedKwh);          // a drop: waits for the next reading
+    var (booked, skipped) = m.Book(123_800, 0.5f);        // back near the level: a glitch, only the real 0.1 kWh
+    Assert.Equal(0.1f, booked, 3);
+    Assert.Equal(0f, skipped);
     Assert.Equal(0.1f, m.Book(123_900, 0.5f).BookedKwh, 3);
-    Assert.Equal(0.05f, m.TotalCostEur, 4);
+    Assert.Equal(0.1f, m.TotalCostEur, 4);
   }
 
   [Fact]
@@ -41,8 +41,9 @@ public class CostMeterTests
   {
     var m = Meter();
     m.Book(5_000, 0.4f);
-    Assert.Equal(0.2f, m.Book(200, 0.4f).BookedKwh, 3);
-    Assert.Equal(0.08f, m.TotalCostEur, 4);
+    Assert.Equal(0f, m.Book(200, 0.4f).BookedKwh);        // a drop: waits for the next reading
+    Assert.Equal(0.3f, m.Book(300, 0.4f).BookedKwh, 3);   // still down: the reset, everything since it
+    Assert.Equal(0.12f, m.TotalCostEur, 4);
   }
 
   [Fact]

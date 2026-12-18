@@ -1385,6 +1385,24 @@ namespace NetDeamon.apps.PVControl
       return (timeline.FirstOrDefault(s => s.Time == now.RoundToNearestQuarterHour()) ?? timeline[0]).State;
     }
 
+    /// <summary>
+    /// The live rules on the plan's mode, in order: no import price → plain normal (<see cref="WithoutPrices"/>); a hold
+    /// for a grid load that isn't drawing → normal (<see cref="LoadSchedulingDecision.LiveLoadHold"/>); last, the
+    /// enforced minimum over whatever came out (<see cref="LoadSchedulingDecision.FloorHold"/>, review 2026-12-18 — every
+    /// substitute must keep it). The user override comes before, the bug-fix kick after.
+    /// </summary>
+    /// <param name="planned">The plan's state.</param>
+    /// <param name="priceNow">An import price covers now.</param>
+    /// <param name="fromGridLoadDrawing">A load whose session runs from the grid draws power.</param>
+    /// <param name="enforced">The preferred minimum is enforced.</param>
+    /// <param name="socPct">The battery's SoC, %.</param>
+    /// <param name="floorPct">The preferred minimum, %.</param>
+    /// <param name="deficit">The house (with the loads drawing) takes more than PV gives.</param>
+    public static InverterState LiveRules(InverterState planned, bool priceNow, bool fromGridLoadDrawing, bool enforced, int socPct,
+      int floorPct, bool deficit) =>
+      LoadSchedulingDecision.FloorHold(LoadSchedulingDecision.LiveLoadHold(WithoutPrices(planned, priceNow), fromGridLoadDrawing),
+        enforced, socPct, floorPct, deficit);
+
     /// <summary>The plan's state, or plain normal when no import price covers now (every source without data and nothing
     /// held, <see cref="PriceList.MergeHeld"/>): the plan then priced the grid at 0 € and would charge from it.</summary>
     /// <param name="planned">The plan's state.</param>
@@ -1409,13 +1427,10 @@ namespace NetDeamon.apps.PVControl
       if (OverrideMode != InverterModes.automatic)
         return new InverterState(OverrideMode, ForceChargeReasons.UserMode);
 
-      // ── No price at all: plain normal, never a plan priced at 0 € (it would charge as if the grid were free) ──
-      planned = WithoutPrices(planned, Prices.HasImportPriceAt(now));
-
-      // ── Battery held for a load from the grid: only while it really draws (live 2026-11-02 06:06) ──
-      planned = LoadSchedulingDecision.LiveLoadHold(planned,
+      planned = LiveRules(planned, Prices.HasImportPriceAt(now),
         SchedulableLoads.Any(l => l.IsDrawingPower && l.ExtraLoads.Any(e => e.FromGrid && e.Covers(now))),
-        atEnforcedFloor: Battery.EnforcePreferredSoC && Battery.BatterySoc <= Battery.PreferredMinimalSoC);
+        Battery.EnforcePreferredSoC, Battery.BatterySoc, Battery.PreferredMinimalSoC,
+        deficit: CurrentAverageHouseLoad + SchedulableLoads.Sum(l => l.PowerAverage?.GetAverage() ?? 0) > CurrentAveragePVPower);
 
       // ── Inverter bug fix ──────────────────────────────────────────────────────────────
       // An inverter that fails to switch to the battery in "normal" mode at low house loads

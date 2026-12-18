@@ -141,4 +141,31 @@ public class CalculationsTests
     var pieces = StepFunction.Pieces(changes, T, T.AddHours(1));
     Assert.Equal([("a", TimeSpan.FromMinutes(20)), ("b", TimeSpan.FromMinutes(40))], pieces);
   }
+
+  // ── CounterReader ────────────────────────────────────────────────────────────────────
+
+  [Fact]
+  public void CounterReader_ABlipToZeroAndBack_BooksNothingTwice()
+  {
+    // Review 2026-12-18: read pairwise, 20 → 0 → 20 kWh was a reset and then the whole day again (20 kWh booked twice).
+    var c = new CounterReader();
+    Assert.Equal(0f, c.Next(20f));
+    Assert.Equal(0f, c.Next(0f));
+    Assert.Equal(0f, c.Next(0f));            // the same reading again (a reader called every cycle) confirms nothing
+    Assert.Equal(0.1f, c.Next(20.1f), 4);    // back: a glitch, only the real increase
+    Assert.Equal(0f, c.Next(19.95f));        // noise under the level: nothing, the base stays
+    Assert.Equal(0.05f, c.Next(20.15f), 4);
+    Assert.Equal(0.15f, Energy.CounterIncrease([20f, 0f, 0f, 20.1f, 19.95f, 20.15f]), 4);   // the batch rule agrees
+  }
+
+  [Fact]
+  public void CounterReader_AReset_ConfirmedByAnotherReadingStillDown()
+  {
+    var c = new CounterReader();
+    c.Next(5f);
+    Assert.Equal(0f, c.Next(0f));     // midnight: waits
+    Assert.Equal(0f, c.Next(0f));     // still 0 (no import yet): waits
+    Assert.Equal(0.1f, c.Next(0.1f), 4);   // another reading still down: the reset, everything since it
+    Assert.Equal(0.2f, c.Next(0.3f), 4);
+  }
 }

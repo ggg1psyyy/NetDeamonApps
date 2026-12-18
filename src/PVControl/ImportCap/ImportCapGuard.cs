@@ -106,6 +106,37 @@ public static class ImportCapGuard
   /// <summary>Remaining time after the reaction below which a change only matters for the next quarter, s.</summary>
   public const double MinEffectSeconds = 30;
 
+  /// <summary>The live readings the decision needs that are missing (unavailable), named; null = all there.</summary>
+  /// <param name="readings">(name, W or null).</param>
+  public static string? MissingReadings(params (string Name, int? W)[] readings)
+  {
+    var missing = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Select(
+      System.Linq.Enumerable.Where(readings, r => r.W is null), r => r.Name));
+    return missing.Count == 0 ? null : string.Join(", ", missing);
+  }
+
+  /// <summary>How long a live reading (grid, house load, PV) is bridged with its last good value: dropouts were up to 72 s
+  /// (14 days to 2026-12-18: 16 each, mostly 1–20 s); longer, the guard is blind (<see cref="Blind"/>).</summary>
+  public static readonly TimeSpan ReadingHold = TimeSpan.FromMinutes(2);
+
+  /// <summary>
+  /// The decision while a reading it needs is missing longer than <see cref="ReadingHold"/>: the extra loads paused
+  /// (they're what the cap can switch), the battery's charge limit as last decided, no shave (no discharge and no low
+  /// import limit from an old picture: the limit parks at the cap). Read as 0 W, a missing house load or grid
+  /// reading gave the battery the most room and never paused the EV — exactly when the guard couldn't see (review
+  /// 2026-12-18).
+  /// </summary>
+  /// <param name="last">The last decision (default: none yet).</param>
+  /// <param name="missing">What is missing (<see cref="MissingReadings"/>).</param>
+  /// <param name="maxA">The battery's highest charge current (no decision yet: no limit).</param>
+  public static GuardDecision Blind(GuardDecision last, string missing, double maxA)
+  {
+    string reason = $"{missing} unavailable — extra loads paused";
+    return last.Reason is null
+      ? new GuardDecision(maxA, true, int.MaxValue, int.MaxValue, 0, reason)
+      : last with { PauseExtraLoads = true, Reason = reason, ShaveNeedW = 0, ShaveLimitW = int.MaxValue, NetDemandW = 0 };   // no shave from an old picture
+  }
+
   /// <summary>The decision of this cycle.</summary>
   /// <param name="g">Live inputs.</param>
   /// <returns>Charge limit, pause, headroom and reason.</returns>
