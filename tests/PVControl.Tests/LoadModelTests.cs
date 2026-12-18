@@ -212,6 +212,33 @@ public class LoadModelTests : TestBase
     finally { SqliteConnection.ClearAllPools(); File.Delete(db); }
   }
 
+  [Fact]
+  public void AveragePrediction_AnImpossibleHour_Dropped_AsTheWeatherModels()
+  {
+    // Review 2026-12-18: the average reader took every row (a −20 kWh hour pulled its hour of day down); it now cleans
+    // them by LoadHour.FromRow like the weather model.
+    var now = DateTime.Now;
+    string db = TempDb(60, now);
+    try
+    {
+      var clean = new HourlyWeightedAverageLoadPrediction(db, 10);
+      clean.UpdateData(now);
+      var expected = clean.TodayAndTomorrow.ToDictionary();
+      using (var con = new SqliteConnection($"Data Source={db}"))
+      {
+        con.Open();
+        var c = con.CreateCommand();
+        c.CommandText = "INSERT INTO hourly (timestamp, houseenergy) VALUES ($t, -20000)";
+        c.Parameters.AddWithValue("$t", new DateTimeOffset(now.Date.AddDays(-1).AddHours(3).AddMinutes(30)).ToString("yyyy-MM-ddTHH:mm:sszzz"));
+        c.ExecuteNonQuery();
+      }
+      var withBadRow = new HourlyWeightedAverageLoadPrediction(db, 10);
+      withBadRow.UpdateData(now);
+      Assert.Equal(expected, withBadRow.TodayAndTomorrow);
+    }
+    finally { SqliteConnection.ClearAllPools(); File.Delete(db); }
+  }
+
   // ── Heat pump mode (unavailable keeps the last known one) ──────────────────────────────────
 
   static readonly string[] HeatingModes = ["Warmwasser & Heizung"];

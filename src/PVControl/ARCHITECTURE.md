@@ -2086,4 +2086,7 @@ a substitute for their mode forgot.
   was truncated (299 Wh for 0.3 kWh). Four DP options no one changed are constants. The DP ran on a replan request only
   for a user change; every request now runs it (`HouseEnergy.ReplanRequested`), the top-up's end requests one. Removed:
   the unused `daily` mapping and three light helpers.
+- **One cleaned load history.** The average forecast (the fallback, and the weather model's base) took every logged
+  hour, the weather model dropped impossible ones (`LoadHour.FromRow`: negative, the parts above their total). Now both
+  read through it; on the live DB 45 of 19 771 rows are dropped, all too old to move today's profile (Δ 0 Wh per hour).
 
