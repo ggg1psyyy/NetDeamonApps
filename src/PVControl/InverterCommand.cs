@@ -97,6 +97,25 @@ public readonly record struct InverterCommand(InverterModes Mode, int BatteryPow
   /// <param name="chargeEnabled">Attribute charge_enabled.</param>
   /// <param name="exportAllowed">Attribute export_allowed.</param>
   /// <returns>The state; null if it isn't the plan's.</returns>
+  /// <summary>
+  /// The plan's own state from the published mode sensor: its <c>plan_mode</c>/<c>plan_reason</c> attributes (the plan's
+  /// mode before the live rules), else — published before them — the state and <c>charge_Reason</c>. A live substitute
+  /// (the floor hold, the grid load's release, no prices, a minimum run) was restored as the plan's mode after a restart
+  /// (review 2026-12-18).
+  /// </summary>
+  /// <param name="planMode">Attribute plan_mode (null: not published).</param>
+  /// <param name="planReason">Attribute plan_reason.</param>
+  /// <param name="state">The sensor's state.</param>
+  /// <param name="reason">Attribute charge_Reason.</param>
+  /// <param name="bulk">The command's bulk flag.</param>
+  /// <param name="chargeEnabled">Attribute charge_enabled.</param>
+  /// <param name="exportAllowed">Attribute export_allowed.</param>
+  public static InverterState? PlanStateFromPublished(string? planMode, string? planReason, string? state, string? reason, bool bulk,
+    bool chargeEnabled, bool exportAllowed) =>
+    planMode is not null
+      ? RunningStateFromPublished(planMode, planReason, bulk, chargeEnabled, exportAllowed)
+      : RunningStateFromPublished(state, reason, bulk, chargeEnabled, exportAllowed);
+
   public static InverterState? RunningStateFromPublished(string? mode, string? reason, bool bulk, bool chargeEnabled, bool exportAllowed)
   {
     if (!Enum.TryParse(mode, out InverterModes m) || m == InverterModes.automatic) return null;

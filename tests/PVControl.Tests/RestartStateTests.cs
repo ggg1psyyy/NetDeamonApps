@@ -32,6 +32,19 @@ public class RestartStateTests
     Assert.Equal(InverterModes.normal, InverterCommand.RunningStateFromPublished("normal", null, false, true, true)!.Value.Mode);
   }
 
+  [Fact]
+  public void Published_ThePlansModeBeforeTheLiveRules_NotTheSubstitute()
+  {
+    // Review 2026-12-18: the floor hold (or the grid load's release) ran; the plan's own mode was the EV's grid hold.
+    var s = Assert.NotNull(InverterCommand.PlanStateFromPublished("grid_only", "LoadFromGrid", "normal", "None", false, true, true));
+    Assert.Equal((InverterModes.grid_only, ForceChargeReasons.LoadFromGrid), (s.Mode, s.ModeReason));
+    // a user override or the kick ran: the plan's own mode is restored (the DP plans from it live too)
+    Assert.Equal(InverterModes.normal, InverterCommand.PlanStateFromPublished("normal", "None", "force_charge", "UserMode", false, true, true)!.Value.Mode);
+    // published before plan_mode existed: the state as before
+    var old = Assert.NotNull(InverterCommand.PlanStateFromPublished(null, null, "force_charge", "PreferredMinimum", true, true, true));
+    Assert.Equal((InverterModes.force_charge, true), (old.Mode, old.Bulk));
+  }
+
   [Theory]
   [InlineData("force_charge", "UserMode")]      // the user override isn't the plan's state
   [InlineData("force_discharge", "BugFixMode")] // nor the bug-fix kick

@@ -692,7 +692,7 @@ namespace NetDeamon.apps.PVControl
       readonly SimulationInput baseInput;
       readonly SimulationResult baseResult;
       readonly Lazy<ILoadPricer?> pricer;   // what a candidate costs (null: the greedy simulation's)
-      DateTime now, currentSlot, farFuture, todayMax, tomorrowMax, priceHorizonEnd;
+      DateTime now, currentSlot, farFuture, tomorrowMax, priceHorizonEnd;
       DateTime? previousEnd, readyBy;
       bool wasActive, decided;
       List<ExtraLoad> previousLoads = [];
@@ -782,7 +782,10 @@ namespace NetDeamon.apps.PVControl
         // Today's and tomorrow's window ends (capped to full session duration if shorter).
         // Fall back to far-future when no PV is forecast (null) so the session is only
         // bounded by durationMinutes — same behaviour as the old PVWindows fallback.
-        var farFuture   = currentSlot.AddDays(2);
+        // The field: the Optimal/Priority rulesets read it for a recovery session's end on a day without relevant PV — a
+        // local hid it (DateTime.MinValue there: no recovery session planned). FindLoadWindow is private and reads live
+        // HA: not unit tested (review 2026-12-18).
+        farFuture       = currentSlot.AddDays(2);
         var todayMax    = Min(EndFor(currentSlot), baseResult.LastRelevantPVEnergyToday    ?? farFuture);
         tomorrowMax = Min(EndFor(currentSlot), baseResult.FirstRelevantPVEnergyTomorrow ?? farFuture);
 

@@ -1101,9 +1101,10 @@ namespace NetDeamon.apps.PVControl
       }
       // The planners continue from the state that ran (the DP's first plan after the start plans from it): a running
       // charge keeps its path, a hold its mode.
-      string? reason = _modeEntity.TryGetJsonAttribute("charge_Reason", out var r) && r.ValueKind == System.Text.Json.JsonValueKind.String ? r.GetString() : null;
+      string? Text(string name) => _modeEntity.TryGetJsonAttribute(name, out var a) && a.ValueKind == System.Text.Json.JsonValueKind.String ? a.GetString() : null;
       if (_inverterCommand is { } published
-          && InverterCommand.RunningStateFromPublished(_modeEntity.State, reason, published.Bulk, published.ChargeEnabled, published.ExportAllowed) is { } running)
+          && InverterCommand.PlanStateFromPublished(Text("plan_mode"), Text("plan_reason"), _modeEntity.State, Text("charge_Reason"),
+               published.Bulk, published.ChargeEnabled, published.ExportAllowed) is { } running)
       {
         _steeredState = running;
         _house.RestorePlanMode(running);
@@ -1559,6 +1560,9 @@ namespace NetDeamon.apps.PVControl
       attr_Mode["price"] = (charge is { } c ? _house.Prices.PriceListImport.GetPriceOrMean(c.Start) : 0f).ToString(CultureInfo.InvariantCulture);
       attr_Mode["charge_Reason"] = inverterState.ModeReason.ToString();
       attr_Mode["planner"] = _effectivePlanner.ToString();
+      // The plan's own mode before the live rules (InverterCommand.PlanStateFromPublished: what a restart continues from)
+      attr_Mode["plan_mode"] = _steeredState?.Mode.ToString();
+      attr_Mode["plan_reason"] = _steeredState?.ModeReason.ToString();
       attr_Mode["planner_selected"] = _planner.ToString();
       // The plan's grid cost over the horizon (to compare with the DP shadow's dp_grid_eur); whole cents, so the
       // attribute only changes with the plan, not with every 15-s cycle's rounding.

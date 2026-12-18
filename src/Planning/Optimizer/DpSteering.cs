@@ -25,6 +25,17 @@ public static class DpSteering
   public static readonly TimeSpan MaxPlanAge = TimeSpan.FromMinutes(10);
 
   /// <summary>
+  /// The charge and export flags of a DP quarter, from the greedy quarter: export off is a price fact (a negative export
+  /// price) — for every mode; charging off is the greedy plan's tactic in its own mode (room for negative prices later)
+  /// — only where the DP runs the same mode (review 2026-12-18: a DP hold took the greedy normal's "charging off" and
+  /// curtailed the PV surplus its plan stored).
+  /// </summary>
+  /// <param name="dpMode">The DP's mode.</param>
+  /// <param name="greedy">The greedy quarter's state (null: none).</param>
+  public static (bool ChargeEnable, bool ExportAllowed) FlagsFor(InverterModes dpMode, InverterState? greedy) =>
+    (greedy is { } g && g.Mode == dpMode ? g.BatteryChargeEnable : true, greedy?.ExportAllowed ?? true);
+
+  /// <summary>
   /// The DP plan as simulation slots: the DP's mode (its reason by <see cref="ReasonOf"/>), path, SoC and flows; PV,
   /// load and extra loads of the quarter, and whether export and battery charging are allowed (negative prices), from
   /// the greedy simulation of the same quarter — the DP plans on its input.
@@ -41,8 +52,8 @@ public static class DpSteering
     return dp.Slots.Select((s, i) =>
     {
       bySlot.TryGetValue(s.Time, out var g);
-      var state = new InverterState(s.Mode, ReasonOf(dp, i, dpInput, bySlot),
-        g?.State.BatteryChargeEnable ?? true, g?.State.ExportAllowed ?? true) { Bulk = bulk[i] };
+      var (chargeEnable, exportAllowed) = FlagsFor(s.Mode, g?.State);
+      var state = new InverterState(s.Mode, ReasonOf(dp, i, dpInput, bySlot), chargeEnable, exportAllowed) { Bulk = bulk[i] };
       return new SimulationSlot(s.Time, s.SocPct, state, g?.PVWh ?? 0, g?.LoadWh ?? 0, g?.ExtraLoadWh ?? 0,
         s.BatteryChargeWh, s.BatteryDischargeWh, s.GridImportWh, s.GridExportWh);
     }).ToList();

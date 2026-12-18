@@ -596,6 +596,9 @@ public static class BatteryDpPlanner
         {
           var now = Forward(charge);
           var nowCost = CostOf(now);
+          // Accepted in the one cost model's money (PlanEvaluation: grid, penalties, end value) — the start cost and the
+          // deviation aren't counted here (the pick above uses the DP's objective), so a pulled charge that adds a start
+          // or holds the house's kWh may pass by more than ChargeNowEur (review 2026-12-18).
           if (nowCost.Total <= cost.Total + o.ChargeNowEur) (plan, cost) = (now, nowCost);
         }
       }

@@ -64,6 +64,17 @@ public class DpSteeringTests : TestBase
   }
 
   [Fact]
+  public void FlagsFor_ExportOffForEveryMode_ChargingOffOnlyInTheGreedysOwnMode()
+  {
+    // Review 2026-12-18: a DP hold took the greedy normal's "charging off" (room for negative prices) and curtailed the
+    // PV surplus its plan stored.
+    var greedyNormal = new InverterState(InverterModes.normal, ForceChargeReasons.RoomForNegativeExport, batteryChargeEnable: false, exportAllowed: false);
+    Assert.Equal((true, false), DpSteering.FlagsFor(InverterModes.grid_only, greedyNormal));
+    Assert.Equal((false, false), DpSteering.FlagsFor(InverterModes.normal, greedyNormal));
+    Assert.Equal((true, true), DpSteering.FlagsFor(InverterModes.normal, null));
+  }
+
+  [Fact]
   public void NextCharge_FromTheDpTimeline_IsTheDpsCharge()
   {
     // The command chain's next grid charge (InverterCommand.NextCharge) on the DP timeline: the DP's first charge block.

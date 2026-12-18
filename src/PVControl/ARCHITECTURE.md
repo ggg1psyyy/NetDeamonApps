@@ -2067,4 +2067,9 @@ a substitute for their mode forgot.
   `BatteryState.HardFloorPct` for the live side. The greedy plan takes the preferred minimum in force at a time
   (`PreferredMinSocAt`: under a fixed tariff the absolute one, as the DP — it bought the preferred band at the fixed
   price), an opportunistic discharge never sells under the hard floor (`EnergySimulator.OpportunisticFloorPct`).
+- **The steering's flags and a restart's mode.** The DP's quarter took the greedy quarter's charge and export flags; a
+  greedy normal's "charging off" (room for negative prices) made a DP hold curtail the surplus the DP stored — now
+  export off (a price fact) for every mode, charging off only in the greedy's own mode (`DpSteering.FlagsFor`). After a
+  restart the planners continued from the published mode — also a live substitute (the floor hold, no prices);
+  `plan_mode`/`plan_reason` now carry the plan's own mode.
 
