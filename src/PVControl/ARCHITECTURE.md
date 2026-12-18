@@ -2062,4 +2062,9 @@ a substitute for their mode forgot.
 - **Counters read one at a time follow the batch rule** (`CounterReader`, `Energy.CounterIncrease`'s rule with one
   reading of look-ahead): read pairwise, a blip to 0 and back was a reset and then the whole day again — the cost
   tracker's import, export and battery counters had no guard (the cost meters had a step cap).
+- **One hard floor.** "The preferred minimum while enforced, else the absolute one" was written out in five places, one
+  without the "at least the absolute" rule; now `SimulationInput.GetEffectiveMinSoC` for the planners and
+  `BatteryState.HardFloorPct` for the live side. The greedy plan takes the preferred minimum in force at a time
+  (`PreferredMinSocAt`: under a fixed tariff the absolute one, as the DP — it bought the preferred band at the fixed
+  price), an opportunistic discharge never sells under the hard floor (`EnergySimulator.OpportunisticFloorPct`).
 

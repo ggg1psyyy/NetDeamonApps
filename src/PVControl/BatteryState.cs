@@ -131,11 +131,15 @@ public class BatteryState
     }
   }
 
+  /// <summary>The hard floor in force, %: the preferred minimum while enforced, else the absolute one (the planners'
+  /// <c>SimulationInput.GetEffectiveMinSoC</c>, the same rule).</summary>
+  public int HardFloorPct => EnforcePreferredSoC ? PreferredMinimalSoC : AbsoluteMinimalSoC;
+
   public int UsableBatteryEnergy =>
-    CalculateBatteryEnergyAtSoC(BatterySoc, EnforcePreferredSoC ? PreferredMinimalSoC : AbsoluteMinimalSoC);
+    CalculateBatteryEnergyAtSoC(BatterySoc, HardFloorPct);
 
   public int ReserveBatteryEnergy =>
-    CalculateBatteryEnergyAtSoC(EnforcePreferredSoC ? PreferredMinimalSoC : AbsoluteMinimalSoC, 0);
+    CalculateBatteryEnergyAtSoC(HardFloorPct, 0);
 
   public int EstimatedTimeToBatteryFullOrEmpty
   {

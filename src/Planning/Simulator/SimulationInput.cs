@@ -381,9 +381,11 @@ public class SimulationInput
   public int PreferredMinSocAt(DateTime t) =>
     !EnforcePreferredSoc && FixedImportAt(t) ? AbsoluteMinSocPercent : GetPreferredMinSoC();
 
-  /// <summary>The floor in force (<see cref="EnforcePreferredSoc"/>), %.</summary>
+  /// <summary>The floor in force, %: with <see cref="EnforcePreferredSoc"/> the preferred minimum (at least the absolute
+  /// one, <see cref="GetPreferredMinSoC"/>), else the absolute one. The one hard floor of the planners (PVControl's live
+  /// side: <c>BatteryState.HardFloorPct</c>, the same rule).</summary>
   public int GetEffectiveMinSoC() =>
-    EnforcePreferredSoc ? PreferredMinSocPercent : AbsoluteMinSocPercent;
+    EnforcePreferredSoc ? GetPreferredMinSoC() : AbsoluteMinSocPercent;
 
   /// <summary>Whether a time lies in the day's PV window (<see cref="PVPeriodAt"/>).</summary>
   /// <param name="now">Time to check.</param>

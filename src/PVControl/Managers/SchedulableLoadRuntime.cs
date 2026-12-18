@@ -19,7 +19,15 @@ namespace NetDeamon.apps.PVControl.Managers
   /// </summary>
   public readonly record struct SessionStartSettings(
     int PreferredMinSocPercent, int AbsoluteMinSocPercent, bool EnforcePreferredSoc,
-    float ForceChargeMaxPrice, float TargetLevel, TimeOnly? ReadyBy);
+    float ForceChargeMaxPrice, float TargetLevel, TimeOnly? ReadyBy)
+  {
+    /// <summary>The settings a load's decision is made under: the planning input's floors and limit, the load's target.</summary>
+    /// <param name="input">The planning input.</param>
+    /// <param name="targetLevel">The load's target level.</param>
+    /// <param name="readyBy">The load's ready-by time.</param>
+    public static SessionStartSettings Of(NetDeamon.apps.PVControl.Simulator.SimulationInput input, float targetLevel, TimeOnly? readyBy) =>
+      new(input.PreferredMinSocPercent, input.AbsoluteMinSocPercent, input.EnforcePreferredSoc, input.ForceChargeMaxPrice, targetLevel, readyBy);
+  }
 
   /// <summary>
   /// Runtime state of a schedulable extra load (EV charger, warm-water heat pump, etc.).

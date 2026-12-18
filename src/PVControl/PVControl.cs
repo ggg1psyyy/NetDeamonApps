@@ -970,7 +970,6 @@ namespace NetDeamon.apps.PVControl
     }
 
     /// <summary>The floor PVControl sends with the mode, %: the hard floor (the preferred minimum when enforced).</summary>
-    private int ModeFloorPct => _house.Battery.EnforcePreferredSoC ? _house.Battery.PreferredMinimalSoC : _house.Battery.AbsoluteMinimalSoC;
 
     /// <summary>
     /// The battery's part of the import cap: the shave setpoint a direct command discharges and the import limit the loops
@@ -1021,13 +1020,13 @@ namespace NetDeamon.apps.PVControl
       ["shave_w"] = command.ShaveW,
       ["shave_need_w"] = _shaveW,
       // the loop "Enabled No Discharge" shaves down to it (HA); without battery shaving the mode's floor, as before
-      ["shave_floor_pct"] = PVCC_Config.ImportCapBatteryShave ? _house.Battery.AbsoluteMinimalSoC : ModeFloorPct,
+      ["shave_floor_pct"] = PVCC_Config.ImportCapBatteryShave ? _house.Battery.AbsoluteMinimalSoC : _house.Battery.HardFloorPct,
       ["import_limit_w"] = _importLimitW ?? (PVCC_Config.MaxGridImportW > 0 ? PVCC_Config.MaxGridImportW : ImportCap.ImportCapGuard.MaxShaveLimitW),
       ["voltage_v"] = PVCC_Config.BatteryVoltageV,
       ["battery_current_a"] = command.CurrentA,
       ["max_current_a"] = PVCC_Config.MaxBatteryChargePower,
       // the hard floor (the preferred minimum when enforced): the feedin_priority loop (HA) discharges down to it
-      ["min_soc_pct"] = ModeFloorPct,
+      ["min_soc_pct"] = _house.Battery.HardFloorPct,
     };
 
     /// <summary>The grid charge the plan runs now or next (<see cref="InverterCommand.NextCharge"/>) — the one lookup
@@ -1705,7 +1704,7 @@ namespace NetDeamon.apps.PVControl
       await PVCC_EntityManager.SetStateAsync(_battery_RemainingEnergyEntity.EntityId, _house.Battery.UsableBatteryEnergy.ToString(CultureInfo.InvariantCulture));
       var attr_RemainingEnergy = new
       {
-        min_allowed_SoC = (_house.Battery.EnforcePreferredSoC ? _house.Battery.PreferredMinimalSoC : _house.Battery.AbsoluteMinimalSoC).ToString() + "%",
+        min_allowed_SoC = _house.Battery.HardFloorPct.ToString() + "%",
         remaining_energy_at_min_battery_soc = _house.Battery.ReserveBatteryEnergy.ToString(CultureInfo.InvariantCulture) + " Wh",
         remaining_energy_to_zero_soc = _house.Battery.CalculateBatteryEnergyAtSoC(_house.Battery.BatterySoc, 0).ToString(CultureInfo.InvariantCulture) + " Wh",
         battery_capacity = _house.Battery.BatteryCapacity.ToString(CultureInfo.InvariantCulture) + " Wh",

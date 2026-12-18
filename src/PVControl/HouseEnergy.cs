@@ -610,9 +610,7 @@ namespace NetDeamon.apps.PVControl
     private void FindLoadWindow(SchedulableLoadRuntime load, SimulationInput baseInput, SimulationResult baseResult)
     {
       bool wasActive = load.ChargeNow;
-      var settings = new SessionStartSettings(
-        baseInput.PreferredMinSocPercent, baseInput.AbsoluteMinSocPercent, baseInput.EnforcePreferredSoc,
-        baseInput.ForceChargeMaxPrice, load.TargetLevel, load.ReadyByTime);
+      var settings = SessionStartSettings.Of(baseInput, load.TargetLevel, load.ReadyByTime);
       // After a restart the session (and its latches) came back without the settings it started under: today's, as
       // nothing changed over the restart (LoadSessionState.ApplyTo).
       if (load.TakeSettingsRestore())
@@ -905,9 +903,7 @@ namespace NetDeamon.apps.PVControl
       // MinWindowMinutes of a decision that no longer reflects the current configuration.
       bool TryMinWindowLatch()
       {
-        var currentSettings = new SessionStartSettings(
-          baseInput.PreferredMinSocPercent, baseInput.AbsoluteMinSocPercent, baseInput.EnforcePreferredSoc,
-          baseInput.ForceChargeMaxPrice, load.TargetLevel, load.ReadyByTime);
+        var currentSettings = SessionStartSettings.Of(baseInput, load.TargetLevel, load.ReadyByTime);
 
         if (wasActive && load.SessionStartTime.HasValue && load.Config.MinWindowMinutes > 0
             && load.SessionStartMode == load.Mode
@@ -1429,7 +1425,7 @@ namespace NetDeamon.apps.PVControl
 
       planned = LiveRules(planned, Prices.HasImportPriceAt(now),
         SchedulableLoads.Any(l => l.IsDrawingPower && l.ExtraLoads.Any(e => e.FromGrid && e.Covers(now))),
-        Battery.EnforcePreferredSoC, Battery.BatterySoc, Battery.PreferredMinimalSoC,
+        Battery.EnforcePreferredSoC, Battery.BatterySoc, Battery.HardFloorPct,
         deficit: CurrentAverageHouseLoad + SchedulableLoads.Sum(l => l.PowerAverage?.GetAverage() ?? 0) > CurrentAveragePVPower);
 
       // ── Inverter bug fix ──────────────────────────────────────────────────────────────
@@ -1440,7 +1436,7 @@ namespace NetDeamon.apps.PVControl
       // kick the inverter back into battery mode.
       if (planned.Mode == InverterModes.normal
           && CurrentAverageGridPower is > 50 and < 300
-          && Battery.BatterySoc > Math.Max(Battery.PreferredMinimalSoC, Battery.AbsoluteMinimalSoC))
+          && Battery.BatterySoc > Battery.PreferredMinimalSoC)   // already at least the absolute one
       {
         if (_bugFixCounter <= 4)
         {

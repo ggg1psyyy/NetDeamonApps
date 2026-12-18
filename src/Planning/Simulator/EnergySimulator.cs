@@ -349,7 +349,7 @@ public static class EnergySimulator
     // Lift the trough to floor + forecast margin + ChargeTargetBufferPct: the level at which
     // ComputeNeedToCharge stops an ongoing charge, so the simulated charge and the live stop
     // condition agree.
-    int margin = withMargin ? SoftBandPct(input, troughTime - slotTime) : 0;
+    int margin = withMargin ? SoftBandPct(input, troughTime, troughTime - slotTime) : 0;
     int deficit = Math.Max(0, floorSoc + margin + ChargeTargetBufferPct - baseTrough);
     // Grid energy charged before a PV peak on the way to the low only counts up to the room PV
     // leaves there: more is clipped at 100 % and pushes PV out to the grid.
@@ -408,7 +408,7 @@ public static class EnergySimulator
     var day = upcoming.Where(p => p.StartTime < now.AddHours(24)).ToList();
     // Already below it (an unforeseen load, a dropout): no dip ahead to keep — refilled in the cheapest quarters of the
     // coming 24 h, and not while PV charges the battery anyway.
-    if (simulatedSoc < input.GetPreferredMinSoC())
+    if (simulatedSoc < input.PreferredMinSocAt(now))
     {
       if (pvWhSlot > totalLoadWhSlot) return false;
       window = day;
@@ -433,7 +433,7 @@ public static class EnergySimulator
   private static int PreferredBandTargetSoc(SimulationInput input, DateTime now, int currentSoc, Dictionary<DateTime, int> baseFutureSoC, DateTime dip)
   {
     float priceNow = input.ImportPrices.GetPrice(now);
-    int preferred = input.GetPreferredMinSoC();
+    int preferred = input.PreferredMinSocAt(dip);
     var cheapAgain = input.QuarterHourlyImportPrices.Where(p => p.StartTime > dip && p.Price <= priceNow)
       .Select(p => (DateTime?)p.StartTime).FirstOrDefault() ?? now.AddHours(24);
     // PV refills: back at the preferred minimum after the look-ahead first went under it (not after the need's latest
@@ -446,6 +446,23 @@ public static class EnergySimulator
     int low = baseFutureSoC.Where(x => x.Key >= now && x.Key <= until).Select(x => x.Value).DefaultIfEmpty(currentSoc).Min();
     int deficit = Math.Max(0, preferred + ChargeTargetBufferPct - low);
     return Math.Min(100, currentSoc + Math.Min(deficit, PvRoomBeforeLow(currentSoc, now, until, baseFutureSoC)));
+  }
+
+  /// <summary>
+  /// How low an opportunistic discharge at an export peak may sell the battery, %: the preferred minimum in force
+  /// (<see cref="SimulationInput.PreferredMinSocAt"/>), near or in the PV period the absolute one + 2 — never under the
+  /// hard floor (<see cref="SimulationInput.GetEffectiveMinSoC"/>; it sold down to 16 % under an enforced 25 %, review 2026-12-18).
+  /// </summary>
+  /// <param name="input">Simulation input.</param>
+  /// <param name="now">The quarter.</param>
+  /// <param name="inPVPeriod">Now lies in the day's PV period.</param>
+  public static int OpportunisticFloorPct(SimulationInput input, DateTime now, bool inPVPeriod)
+  {
+    int floor = input.PreferredMinSocAt(now);
+    var firstPVToday = input.GetFirstRelevantPVTime(now.Date, now);
+    if (inPVPeriod || (now < firstPVToday && (firstPVToday - now).TotalHours is > 0 and < 4))
+      floor = input.AbsoluteMinSocPercent + 2;
+    return Math.Max(floor, input.GetEffectiveMinSoC());
   }
 
   /// <summary>A hold at the hard floor (grid_only) ends only this far above it, %.</summary>
@@ -466,10 +483,12 @@ public static class EnergySimulator
   /// hard floor only.
   /// </summary>
   /// <param name="input">Simulation input (floors).</param>
+  /// <param name="low">When the low is (the preferred minimum in force then, <see cref="SimulationInput.PreferredMinSocAt"/>:
+  /// under a fixed tariff the absolute one, as in the DP).</param>
   /// <param name="untilLow">Time from now to the low the charge has to cover.</param>
   /// <returns>Band, %.</returns>
-  public static int SoftBandPct(SimulationInput input, TimeSpan untilLow) =>
-    input.EnforcePreferredSoc ? ForecastMarginPct(untilLow) : Math.Max(0, input.GetPreferredMinSoC() - input.AbsoluteMinSocPercent);
+  public static int SoftBandPct(SimulationInput input, DateTime low, TimeSpan untilLow) =>
+    input.EnforcePreferredSoc ? ForecastMarginPct(untilLow) : Math.Max(0, input.PreferredMinSocAt(low) - input.AbsoluteMinSocPercent);
 
   /// <summary>Extra SoC for forecast errors: +1 % per 2 h until the low, at most <see cref="MaxForecastMarginPct"/>; on top of a hard preferred floor (<see cref="SoftBandPct"/>).</summary>
   /// <param name="untilLow">Time from now to the low the charge has to cover.</param>
@@ -561,7 +580,7 @@ public static class EnergySimulator
     bool charging = currentMode.Mode == InverterModes.force_charge;
     int Margin(DateTime t)
     {
-      int margin = withMargin ? SoftBandPct(input, t - now) : 0;
+      int margin = withMargin ? SoftBandPct(input, t, t - now) : 0;
       return charging ? margin : Math.Max(0, margin - StartBelowPct);
     }
 
@@ -744,10 +763,7 @@ public static class EnergySimulator
           && (exportPriceNow >= input.ForceChargeMaxPrice || input.ImportPrices.NegativeImportUpcoming(now)))
       {
         // Near solar time we can go lower (absolute minimum), otherwise stay at preferred
-        int minAllowedSoc = input.PreferredMinSocPercent;
-        var firstPVToday = input.GetFirstRelevantPVTime(now.Date, now);
-        if (inPVPeriod || (now < firstPVToday && (firstPVToday - now).TotalHours is > 0 and < 4))
-          minAllowedSoc = input.AbsoluteMinSocPercent + 2;
+        int minAllowedSoc = OpportunisticFloorPct(input, now, inPVPeriod);
 
         // Discharge aggressively as long as SoC stays comfortably above minimum (+4 % buffer)
         if (!need.NeedToCharge && need.EstimatedSoc >= minAllowedSoc + 4)

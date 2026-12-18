@@ -1,5 +1,6 @@
 using NetDeamon.apps;
 using NetDeamon.apps.PVControl;
+using NetDeamon.apps.PVControl.Optimizer;
 using NetDeamon.apps.PVControl.Simulator;
 using System;
 using System.Collections.Generic;
@@ -62,12 +63,43 @@ public class PreferredMinimumTests : TestBase
     string.Join(", ", slots.Select(s => $"{s.Time:HH:mm} {s.State.Mode} {s.SoC}%"));
 
   [Fact]
+  public void OpportunisticDischarge_NeverUnderTheHardFloor()
+  {
+    // Review 2026-12-18: near PV the export peak sold down to the absolute minimum + 2 — under an enforced 25 % too.
+    Assert.Equal(14, EnergySimulator.OpportunisticFloorPct(Input(Day, 50), Day.AddHours(10), inPVPeriod: true));
+    Assert.Equal(25, EnergySimulator.OpportunisticFloorPct(Input(Day, 50, enforce: true), Day.AddHours(10), inPVPeriod: true));
+    Assert.Equal(25, EnergySimulator.OpportunisticFloorPct(Input(Day, 50), Day.AddHours(20), inPVPeriod: false));   // the preferred
+  }
+
+  [Fact]
+  public void HardFloor_TheEnforcedPreferred_AtLeastTheAbsolute()
+  {
+    Assert.Equal(25, Input(Day, 50, enforce: true).GetEffectiveMinSoC());
+    Assert.Equal(12, Input(Day, 50).GetEffectiveMinSoC());
+    Assert.Equal(12, Input(Day, 50, enforce: true, preferred: 10).GetEffectiveMinSoC());   // never under the absolute (GetPreferredMinSoC)
+  }
+
+  [Fact]
+  public void Greedy_FixedTariff_NoChargeForThePreferredBand_AsTheDp()
+  {
+    // Review 2026-12-18: the greedy plan bought the preferred band at the fixed price — the DP keeps only the absolute
+    // minimum there (PreferredMinSocAt: a reserve bought at the price of the energy it replaces costs only the round trip).
+    var snap = ForecastSnapshot.FromBytes(System.IO.File.ReadAllBytes(System.IO.Path.Combine(AppContext.BaseDirectory, "Data",
+      "forecast_snapshot_2026-12-17_2000.json.gz"))) with { EnforcePreferredSoc = false, StartSocPercent = 20, CurrentMode = InverterModes.normal };
+    var input = snap.ToInput();
+    Assert.True(input.FixedImportAt(input.StartTime));
+    Assert.Equal(input.AbsoluteMinSocPercent, input.PreferredMinSocAt(input.StartTime));
+    var greedy = EnergySimulator.Simulate(input);
+    Assert.DoesNotContain(greedy.Slots, s => s.State.ModeReason == ForceChargeReasons.GoingUnderPreferredMinima);
+  }
+
+  [Fact]
   public void SoftBand_IsThePreferredMinimum_OrTheForecastMarginOnAHardFloor()
   {
-    Assert.Equal(13, EnergySimulator.SoftBandPct(Input(Day, 50), TimeSpan.FromHours(5)));                 // 25 − 12
+    Assert.Equal(13, EnergySimulator.SoftBandPct(Input(Day, 50), Day.AddHours(5), TimeSpan.FromHours(5)));                 // 25 − 12
     Assert.Equal(EnergySimulator.ForecastMarginPct(TimeSpan.FromHours(5)),
-      EnergySimulator.SoftBandPct(Input(Day, 50, enforce: true), TimeSpan.FromHours(5)));                    // 25 is the hard floor
-    Assert.Equal(0, EnergySimulator.SoftBandPct(Input(Day, 50, preferred: 10), TimeSpan.FromHours(5)));   // never below the absolute
+      EnergySimulator.SoftBandPct(Input(Day, 50, enforce: true), Day.AddHours(5), TimeSpan.FromHours(5)));                    // 25 is the hard floor
+    Assert.Equal(0, EnergySimulator.SoftBandPct(Input(Day, 50, preferred: 10), Day.AddHours(5), TimeSpan.FromHours(5)));   // never below the absolute
   }
 
   [Fact]
