@@ -2031,3 +2031,11 @@ live rule that drops such a hold while the load doesn't draw (`LoadSchedulingDec
 not charging) fell back to normal — 01:30 the car not drawing yet, 03:26 done — and normal ran under the enforced
 minimum. At or under an enforced minimum it falls back to a hold.
 
+The run-on was first built by switching the band off inside the DP while a charge ran at or under the minimum. That
+switched it off for the whole horizon (replayed at 24 %: a phantom charge the next day at 25.05 % and 1 € of floor
+penalty at the start), and the shadow report judged the greedy plan with the configured options, the DP's without the
+band — euros apart in `saving_eur` during every top-up. Now it is a rule of the one cost model:
+`PlanEvaluation.ChargeStopUnderBand` — a charge that stops at or under the minimum + the band pays the floor's rate,
+only in the quarter it stops in (the DP knows the quarter before charged from its charge layer). The top-up's target
+keeps its half-state margin under the band (restored as before the band; no failure was reproduced without it).
+

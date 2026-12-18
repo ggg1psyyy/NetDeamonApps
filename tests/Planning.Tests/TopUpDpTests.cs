@@ -17,7 +17,8 @@ public class TopUpDpTests : TestBase
   static readonly DateTime Day = new(2026, 11, 10);
   static readonly DateTime Deadline = Day.AddDays(1).AddHours(7);
 
-  static SimulationInput Input(bool armed, int target = 90, float limit = 0.25f, int cheapQuarters = 8, int soc = 60, TimeOnly? readyBy = null)
+  static SimulationInput Input(bool armed, int target = 90, float limit = 0.25f, int cheapQuarters = 8, int soc = 60, TimeOnly? readyBy = null,
+    bool enforced = false)
   {
     var load = new Dictionary<DateTime, int>();
     var pv = new Dictionary<DateTime, int>();
@@ -33,7 +34,7 @@ public class TopUpDpTests : TestBase
     return new SimulationInput
     {
       StartTime = Day.AddHours(20), StartSocPercent = soc, BatteryCapacityWh = 11_520,
-      AbsoluteMinSocPercent = 12, PreferredMinSocPercent = 20, EnforcePreferredSoc = false,
+      AbsoluteMinSocPercent = 12, PreferredMinSocPercent = 20, EnforcePreferredSoc = enforced,
       MaxChargePowerAmps = 30, ChargeVoltageV = 240, InverterEfficiency = 0.95f,
       ImportPrices = prices, ExportPrices = new PriceList(prices.Select(p => new PriceTableEntry(p.StartTime, p.EndTime, 0.05f))),
       LoadPredictionWh = load, PVPredictionWh = pv,
@@ -91,6 +92,17 @@ public class TopUpDpTests : TestBase
     Assert.All(charges, s => Assert.InRange(s.Time, Day.AddDays(1).AddHours(2), Day.AddDays(1).AddHours(2).AddMinutes(15)));
     var goal = PlanEvaluation.TopUpGoalOf(input.WithBatteryLosses(), new DpOptions())!.Value;
     Assert.True(Soc.FromWhExact(goal.TargetWh, input.BatteryCapacityWh) < 90);
+  }
+
+  [Fact]
+  public void Armed_UnderAnEnforcedMinimum_TheTargetKeepsItsMargin()
+  {
+    // The drift band takes the end rule's half-state margin away (the band is the margin there); the top-up's target
+    // keeps it (pins the behaviour; this input reached the target with either margin).
+    var input = Input(armed: true, enforced: true);
+    var plan = BatteryDpPlanner.Plan(input);
+    Assert.NotEmpty(ChargesBefore(plan));
+    Assert.True(plan.Cost.TopUpShortfall < 0.01f, $"{plan.Cost.TopUpShortfall}");
   }
 
   [Fact]

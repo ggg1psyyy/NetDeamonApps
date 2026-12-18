@@ -94,6 +94,25 @@ public class DpShadowTests : TestBase, IDisposable
   }
 
   [Fact]
+  public void Report_ARunningTopUp_BothPlansJudgedByTheSameRules_Dec18()
+  {
+    // A running top-up at 24 % under the enforced 25 %: the DP's cost is what the one model says of its plan — the
+    // stop rule (PlanEvaluation.ChargeStopUnderBand) lives in the model, not in options switched inside the DP
+    // (then the report judged the greedy plan with the band, the DP's without it — euros apart).
+    var bytes = System.IO.File.ReadAllBytes(System.IO.Path.Combine(AppContext.BaseDirectory, "Data", "forecast_snapshot_2026-12-17_2000.json.gz"));
+    var snap = ForecastSnapshot.FromBytes(bytes) with { CurrentMode = InverterModes.force_charge, StartSocPercent = 24 };
+    var input = snap.ToInput();
+    var dp = BatteryDpPlanner.Plan(input, snap.Options);
+    var lossy = input.WithBatteryLosses();
+    var again = PlanEvaluation.Evaluate(lossy, dp.Slots.Select(s => (s.Time, Soc.FromWhExact(s.EnergyWh, lossy.BatteryCapacityWh), s.GridImportWh, s.GridExportWh, s.Mode)),
+      dp.EndEnergyWh, snap.Options!, t => dp.Slots.FirstOrDefault(s => s.Time == t)?.EnergyWh);
+    Assert.Equal(again.Total, dp.Cost.Total, 3);
+    var greedy = EnergySimulator.Simulate(input);
+    var r = DpShadow.Report(greedy, dp, input.StartTime, 1, snap.Options!);
+    Assert.Equal(PlanEvaluation.Evaluate(greedy, snap.Options!).Total, r.Greedy.Total, 4);
+  }
+
+  [Fact]
   public void Report_ComparesBothPlansUnderTheOneModel()
   {
     var input = Input(Day.AddHours(22), 29);

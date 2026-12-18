@@ -214,7 +214,14 @@ public class FixedTariffRulesTests
   {
     var snap = Snap(name) with { CurrentMode = InverterModes.force_charge, StartSocPercent = socPct };
     var input = snap.ToInput();
-    var first = BatteryDpPlanner.Plan(input, snap.Options).Slots[0];   // the live options
+    var plan = BatteryDpPlanner.Plan(input, snap.Options);   // the live options
+    var first = plan.Slots[0];
+    // Only the running charge is affected: no later charge in the plan, no floor penalty (the band off for the whole
+    // horizon gave both — a charge the next day at 25.05 % and 1 € at the start).
+    Assert.DoesNotContain(plan.Slots.Skip(1).SkipWhile(s => s.Mode == InverterModes.force_charge), s => s.Mode == InverterModes.force_charge);
+    // under the band (23 %) only the running quarter's start pays (25 − 23 % at 1 €/%) — nothing it could avoid
+    Assert.Equal(socPct < 24 ? 25 - socPct : 0, plan.Cost.FloorPenalty, 2);
+    if (charges) Assert.True(plan.Slots.First(s => s.Mode != InverterModes.force_charge).EnergyWh >= input.SocToWh(26) - 2);
     Assert.Equal(charges, first.Mode == InverterModes.force_charge);
     if (!charges) Assert.Equal(InverterModes.grid_only, first.Mode);
   }
@@ -229,6 +236,20 @@ public class FixedTariffRulesTests
     Assert.All(plan.Slots.Take(16), s => Assert.Equal(InverterModes.grid_only, s.Mode));
     int floorWh = input.SocToWh(input.GetEffectiveMinSoC());
     Assert.All(plan.Slots, s => Assert.True(s.EnergyWh >= floorWh - 2, $"{s.Time:dd HH:mm} {s.EnergyWh}"));
+  }
+
+  [Fact]
+  public void ChargeStopUnderBand_OnlyWhereAChargeStopsUnderTheMinimumPlusTheBand()
+  {
+    var input = Live("2026-12-17_2000");   // enforced 25 %, absolute 12 %
+    var o = new DpOptions();
+    Assert.Equal(0.5f, PlanEvaluation.ChargeStopUnderBand(input, true, InverterModes.grid_only, 25.5, o), 3);
+    Assert.Equal(0f, PlanEvaluation.ChargeStopUnderBand(input, true, InverterModes.grid_only, 26, o));
+    Assert.Equal(0f, PlanEvaluation.ChargeStopUnderBand(input, false, InverterModes.grid_only, 24, o));   // no charge before
+    Assert.Equal(0f, PlanEvaluation.ChargeStopUnderBand(input, true, InverterModes.force_charge, 24, o));   // it goes on
+    Assert.Equal(0f, PlanEvaluation.ChargeStopUnderBand(input, true, InverterModes.grid_only, 24, o with { EnforcedDriftPct = 0 }));
+    var notEnforced = (Snap("2026-12-17_2000") with { EnforcePreferredSoc = false }).ToInput();
+    Assert.Equal(0f, PlanEvaluation.ChargeStopUnderBand(notEnforced, true, InverterModes.grid_only, 20, o));
   }
 
   [Fact]

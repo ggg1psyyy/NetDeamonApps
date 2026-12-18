@@ -165,6 +165,26 @@ public static class PlanEvaluation
   public static double DriftPct(SimulationInput input, int floorPct, DpOptions o) =>
     input.EnforcePreferredSoc && floorPct > input.AbsoluteMinSocPercent ? o.EnforcedDriftPct : 0;
 
+  /// <summary>
+  /// The floor's penalty for a charge that stops in a quarter at or under an enforced minimum plus its drift band, €: a
+  /// top-up runs on until it's above the band — the band is for a hold's drift, not a charge's end. With the band alone
+  /// the top-up stopped as soon as the reading entered it (live 2026-12-17/18: 23 → 24 % in a minute, every 1.5–3 h);
+  /// stopping at the minimum + the band it drifts a whole band before the next one. Only in the quarter the charge stops
+  /// in (a later hold drifts in the band as before). 0 where there is no band.
+  /// </summary>
+  /// <param name="input">Simulation input.</param>
+  /// <param name="chargedBefore">The quarter before was a grid charge (for the first quarter: the running mode).</param>
+  /// <param name="mode">This quarter's mode.</param>
+  /// <param name="socPct">SoC at this quarter's start, % (exact).</param>
+  /// <param name="o">Options.</param>
+  public static float ChargeStopUnderBand(SimulationInput input, bool chargedBefore, InverterModes mode, double socPct, DpOptions o)
+  {
+    if (!chargedBefore || mode == InverterModes.force_charge) return 0f;
+    int floor = input.GetEffectiveMinSoC();
+    double drift = DriftPct(input, floor, o);
+    return drift > 0 && socPct < floor + drift - FloorTolerancePct ? (float)(floor + drift - socPct) * o.FloorPenaltyPerPctQuarter : 0f;
+  }
+
   /// <summary>Penalty of a quarter starting at a SoC, €.</summary>
   /// <param name="input">Simulation input (floors).</param>
   /// <param name="socPct">SoC at the slot start, % — exact (fractional), never whole %: the floor's energy lies between two
@@ -279,7 +299,9 @@ public static class PlanEvaluation
       grid += input.GridCostOf(s.Time, s.ImportWh, s.ExportWh);
       var (b, f) = Penalty(input, s.SocPct, o, s.Mode, s.Time);
       band += b;
-      floor += f + DeliveryUnderFloor(input, s.Mode, i + 1 < list.Count ? list[i + 1].SocPct : endSoc, o);
+      bool chargedBefore = (i == 0 ? input.CurrentMode.Mode : list[i - 1].Mode) == InverterModes.force_charge;
+      floor += f + DeliveryUnderFloor(input, s.Mode, i + 1 < list.Count ? list[i + 1].SocPct : endSoc, o)
+        + ChargeStopUnderBand(input, chargedBefore, s.Mode, s.SocPct, o);
     }
     float topUp = 0;
     if (TopUpGoalOf(input, o) is { } goal
@@ -379,12 +401,6 @@ public static class BatteryDpPlanner
   public static DpPlan Plan(SimulationInput input, DpOptions? options = null)
   {
     var o = options ?? new DpOptions();
-    // A top-up under an enforced minimum runs on until it's above it: the drift band is for a hold, not a charge's end —
-    // with it the top-up stopped as soon as the reading entered the band (live 2026-12-17/18: 23 → 24 % in a minute,
-    // every 1.5–3 h). Without the band (and with its end aim) a running charge at or under the minimum continues to it + 1.
-    if (o.EnforcedDriftPct > 0 && input.CurrentMode.Mode == InverterModes.force_charge && input.EnforcePreferredSoc
-        && input.StartSocPercent <= input.GetEffectiveMinSoC())
-      o = o with { EnforcedDriftPct = 0 };
     input = input.WithBatteryLosses();   // the DP plans with the battery's conversion losses
     var start = input.StartTime.RoundToNearestQuarterHour();
     var end = HorizonEnd(input);
@@ -406,8 +422,8 @@ public static class BatteryDpPlanner
     var floorOnly = times.Select(t => HoldOnlyAtFloor(input, t)).ToArray();
 
     // value[i][c][s]: cheapest cost from slot i in state s to the end, c = 1 if the quarter before charged from the grid
-    // (only with a ChargeStartEur; else one layer); policy[i][c][s]: the action taken
-    int layers = o.ChargeStartEur > 0 ? 2 : 1;
+    // (only with a ChargeStartEur or a drift band — PlanEvaluation.ChargeStopUnderBand; else one layer); policy[i][c][s]: the action taken
+    int layers = o.ChargeStartEur > 0 || PlanEvaluation.DriftPct(input, input.GetEffectiveMinSoC(), o) > 0 ? 2 : 1;
     int LayerAfter(Action a) => layers > 1 && a.Mode == InverterModes.force_charge ? 1 : 0;
     float StartCost(Action a, int c) => a.Mode == InverterModes.force_charge && c == 0 ? o.ChargeStartEur : 0;
     var value = new float[n + 1][][];
@@ -419,9 +435,11 @@ public static class BatteryDpPlanner
     // rule's 1 €/% (live 2026-11-07: 5 of 119 quarters, 1.7–9.5 ct). PlanEvaluation judges at exactly the minimum.
     // Under an enforced minimum's drift band the band is the margin: the aim above its edge held a top-up in every plan
     // read at exactly the edge (live 2026-12-16 at 25 %, without the band); a few Wh under it cost a few Wh's share of 1 €/%.
+    int stateMarginWh = (int)Math.Ceiling(whPerState / 2);
     int endMarginWh = PlanEvaluation.DriftPct(input, input.PreferredMinSocAt(HorizonEnd(input).AddMinutes(-SlotMinutes)), o) > 0
-      ? 0 : (int)Math.Ceiling(whPerState / 2);
-    // The top-up's target at its deadline's quarter (aimed half a state higher, like the end rule).
+      ? 0 : stateMarginWh;
+    // The top-up's target at its deadline's quarter, aimed half a state higher — always: the drift band is only the
+    // minimum's margin, not a top-up target's (restored as before the band; no shortfall was reproduced without it).
     var goal = PlanEvaluation.TopUpGoalOf(input, o);
     int goalSlot = goal is { } g0 ? (int)((g0.Deadline - start).TotalMinutes / SlotMinutes) : -1;
     void AddTopUp(int slot)
@@ -429,7 +447,7 @@ public static class BatteryDpPlanner
       if (goal is not { } g || slot != goalSlot) return;
       for (int c = 0; c < layers; c++)
         for (int s = 0; s < states; s++)
-          value[slot][c][s] += PlanEvaluation.TopUpShortfall(input, g, WhOf(s) - endMarginWh, o);
+          value[slot][c][s] += PlanEvaluation.TopUpShortfall(input, g, WhOf(s) - stateMarginWh, o);
     }
     for (int c = 0; c < layers; c++)
     {
@@ -458,6 +476,7 @@ public static class BatteryDpPlanner
         double socExact = Soc.FromWhExact(wh, input.BatteryCapacityWh);
         var (band, floor) = PlanEvaluation.Penalty(input, socExact, o, InverterModes.normal, times[i]);
         float floorHeld = PlanEvaluation.Penalty(input, socExact, o, InverterModes.grid_only, times[i]).Floor;   // the drift band
+        float stopPenalty = PlanEvaluation.ChargeStopUnderBand(input, true, InverterModes.grid_only, socExact, o);   // after a charge
         bestRestOf[0] = bestRestOf[1] = float.MaxValue;
         bestActionOf[0] = bestActionOf[1] = actions[0];
         var normalFlows = Flows(input, actions[0], pv, totalLoad, wh, fractions[i]);
@@ -490,7 +509,7 @@ public static class BatteryDpPlanner
             + ValueAt(value[i + 1][LayerAfter(a)], next);
           for (int c = 0; c < layers; c++)
           {
-            float total = rest + StartCost(a, c);
+            float total = rest + StartCost(a, c) + (c == 1 && a.Mode != InverterModes.force_charge ? stopPenalty : 0);
             if (total < bestRestOf[c] - o.TieEur) { bestRestOf[c] = total; bestActionOf[c] = a; }   // a tie goes to the earlier action
           }
         }
@@ -504,7 +523,9 @@ public static class BatteryDpPlanner
     var (pv0, load0, extra0) = energies[0];
     // A charge running now continues without a start cost.
     int layer0 = layers > 1 && input.CurrentMode.Mode == InverterModes.force_charge ? 1 : 0;
-    float RestAt(int i, Action a, int energyAfter) => StartCost(a, i == 0 ? layer0 : 0) + ValueAt(value[i + 1][LayerAfter(a)], energyAfter);
+    float stopPenalty0 = PlanEvaluation.ChargeStopUnderBand(input, layer0 == 1, InverterModes.grid_only, Soc.FromWhExact(startEnergy, input.BatteryCapacityWh), o);
+    float RestAt(int i, Action a, int energyAfter) => StartCost(a, i == 0 ? layer0 : 0)
+      + (i == 0 && a.Mode != InverterModes.force_charge ? stopPenalty0 : 0) + ValueAt(value[i + 1][LayerAfter(a)], energyAfter);
     int effectiveFloorWh = input.SocToWh(input.GetEffectiveMinSoC());
     (List<DpSlot> Slots, int End) Forward(Action? first)
     {
