@@ -420,6 +420,22 @@ public class PriceListTests
     Assert.Equal(ForceChargeReasons.NoPrices, fallback.ModeReason);
   }
 
+  [Fact]
+  public void ActiveLoadW_TheWarmWaterCounts_AnUnfedAverageNot_TheFloorHoldsDeficit()
+  {
+    // The house load's average leaves out the drawing loads and the warm-water heating; FloorHold's deficit put back
+    // only the loads (review 2026-12-18): house 300 W + heating 2000 W against PV 1000 W read as no deficit
+    // (300 + 0 > 1000 false) and normal ran through the enforced minimum. Now the same sum both ways. This pins the sum;
+    // the call site (HouseEnergy.ProposedStateAt) reads live state and isn't unit tested.
+    int active = HouseEnergy.ActiveLoadW([], warmWaterW: 2000);
+    Assert.True(300 + active > 1000);
+    Assert.Equal(InverterModes.grid_only,
+      HouseEnergy.LiveRules(new InverterState(InverterModes.normal), true, false, true, 25, 25, deficit: 300 + active > 1000).Mode);
+    // a load drawing above its minimum counts, one under it (standby) not, an average with no value yet
+    // (RunningIntAverage: int.MinValue — the sum went to −2.1 GW) not either
+    Assert.Equal(1930 + 2000, HouseEnergy.ActiveLoadW([(1930, 100), (50, 100), (int.MinValue, 100)], 2000));
+  }
+
   [Theory]
   [InlineData(24)]
   [InlineData(25)]

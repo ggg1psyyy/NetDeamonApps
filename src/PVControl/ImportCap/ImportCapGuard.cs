@@ -122,7 +122,9 @@ public static class ImportCapGuard
   /// <summary>
   /// The decision while a reading it needs is missing longer than <see cref="ReadingHold"/>: the extra loads paused
   /// (they're what the cap can switch), the battery's charge limit as last decided, no shave (no discharge and no low
-  /// import limit from an old picture: the limit parks at the cap). Read as 0 W, a missing house load or grid
+  /// import limit from an old picture: no shave either way: where shaving is
+  /// allowed <see cref="NextImportLimitW"/> parks the inverter's import limit at <see cref="MaxShaveLimitW"/> for this
+  /// decision's limit, where it isn't at the cap). Read as 0 W, a missing house load or grid
   /// reading gave the battery the most room and never paused the EV — exactly when the guard couldn't see (review
   /// 2026-12-18).
   /// </summary>

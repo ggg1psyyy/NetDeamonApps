@@ -235,9 +235,21 @@ namespace NetDeamon.apps.PVControl
     private float PricePerKwh(SourceShares shares) => shares.Cost(Prices.PriceListImport.GetPriceOrMean(DateTime.Now),
       SimulationInput.DeliveredPrice(Costs.BatteryAvgCostPerKwh, SimulationInput.RoundTrip(Battery.InverterEfficiency)));
 
-    private int ActiveSchedulableLoadPowerW() => SchedulableLoads
-      .Where(l => l.PowerAverage != null && l.PowerAverage.GetAverage() > l.Config.MinActivePowerW)
-      .Sum(l => l.PowerAverage!.GetAverage()) + (WarmWater?.ActivePowerW ?? 0);
+    private int ActiveSchedulableLoadPowerW() => ActiveLoadW(
+      SchedulableLoads.Where(l => l.PowerAverage != null).Select(l => (l.PowerAverage!.GetAverage(), l.Config.MinActivePowerW)),
+      WarmWater?.ActivePowerW ?? 0);
+
+    /// <summary>
+    /// The power of the loads the house load's average leaves out (it's the house without them): the schedulable loads
+    /// drawing above their minimum, plus the warm-water heating. The one sum both for taking them out and for putting
+    /// them back (<see cref="LoadSchedulingDecision.FloorHold"/>'s deficit) — the deficit added the loads back without the warm water, so a
+    /// heating at the enforced minimum read as no deficit and normal ran through the floor (review 2026-12-18). An
+    /// average with no value yet (<see cref="RunningIntAverage.GetAverage"/>: int.MinValue) isn't above any minimum.
+    /// </summary>
+    /// <param name="loads">Each schedulable load's average power and its minimum active power, W.</param>
+    /// <param name="warmWaterW">The warm-water heating's power, W (0 while it doesn't heat).</param>
+    public static int ActiveLoadW(IEnumerable<(int AverageW, int MinActiveW)> loads, int warmWaterW) =>
+      loads.Where(l => l.AverageW > l.MinActiveW).Sum(l => l.AverageW) + warmWaterW;
 
     /// <summary>Warm-water tank planner; null when not configured.</summary>
     public WarmWaterController? WarmWater { get; }
@@ -1428,7 +1440,7 @@ namespace NetDeamon.apps.PVControl
       planned = LiveRules(planned, Prices.HasImportPriceAt(now),
         SchedulableLoads.Any(l => l.IsDrawingPower && l.ExtraLoads.Any(e => e.FromGrid && e.Covers(now))),
         Battery.EnforcePreferredSoC, Battery.BatterySoc, Battery.HardFloorPct,
-        deficit: CurrentAverageHouseLoad + SchedulableLoads.Sum(l => l.PowerAverage?.GetAverage() ?? 0) > CurrentAveragePVPower);
+        deficit: CurrentAverageHouseLoad + ActiveSchedulableLoadPowerW() > CurrentAveragePVPower);
 
       // ── Inverter bug fix ──────────────────────────────────────────────────────────────
       // An inverter that fails to switch to the battery in "normal" mode at low house loads

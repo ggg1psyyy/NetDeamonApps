@@ -2051,7 +2051,12 @@ a substitute for their mode forgot.
   The planners keep it; the substitutes didn't — the grid-load release (live 2026-12-18), no prices (normal), the
   keep-running minute at a quarter change. One check after all of them instead of one per substitute. With PV surplus
   the mode stays (nothing is discharged); a user override and the bug-fix kick are outside it. While the SoC itself is
-  unavailable the inverter runs its own normal as before — the floor can't be known then.
+  unavailable the inverter runs its own normal as before — the floor can't be known then. "The house takes more" is
+  the house load's average plus the loads it leaves out, by the same sum that takes them out (`HouseEnergy.ActiveLoadW`):
+  the deficit first put back only the schedulable loads — a warm-water heating at the minimum (house 300 W + 2 kW
+  against 1 kW PV) read as no deficit, and normal ran through the floor; a load's average with no reading yet counted
+  int.MinValue (review rerun 2026-12-18). Loads under their minimum active power are no longer put back (they were
+  never taken out).
 - **`last_cycle` is when a cycle last published its inverter command.** The health sensor was published after every
   cycle, also one that threw, with a fresh `last_cycle`: HA's stale guards (the sync's `command_ok`/`stale_manual`, the import limit's
   fallback, the stopped alarm) saw a running PVControl and kept re-applying the last command while every cycle failed.
