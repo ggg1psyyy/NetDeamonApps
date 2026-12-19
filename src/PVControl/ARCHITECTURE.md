@@ -535,7 +535,7 @@ if (nothing above ever called SetResult) fall back to the generic "No valid wind
 Each ruleset runs in full and produces a result (`ChargeNow` true or false, with or without a
 deferred prediction) exactly as if it were the only rung that mattered. `ChargeNow == true` stops
 the climb immediately. Otherwise every tier the mode is entitled to try still runs to completion
-— a tier's own "no" (even just a deferred prediction, e.g. "expected start ~06:30") is never
+— a tier's own "no" (even just a deferred prediction, e.g. "Scheduled tomorrow") is never
 silently discarded in favour of the next tier's attempt, and the generic fallback at the very
 end only fires if literally nothing above it ever called `SetResult` — tracked by a single
 `decided` flag set inside `SetResult` itself, checked once at the end, rather than by comparing
@@ -2127,3 +2127,7 @@ a substitute for their mode forgot.
     also the Priority gate's); *the energy-only import price* used 0 outside the list, the gross sum the mean.
   - *The shadow report* judged the greedy plan from its own mode, the DP's from the steered one
     (`PlanEvaluation.Evaluate(result, o, running)`).
+- **No recovery preview (2026-12-19).** Optimal and Priority, waiting for the battery, planned an "expected start" from
+  the slot the base plan recovered in (on a day without relevant PV its end ran from a field a local had hidden). The
+  EV is PriorityPlus: its own tier always set the last result — in 41 000 status rows over 10 days no "expected start"
+  was shown. Removed (the user); the tiers say what they wait for.

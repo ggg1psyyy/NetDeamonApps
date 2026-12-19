@@ -715,7 +715,7 @@ namespace NetDeamon.apps.PVControl
       readonly SimulationInput baseInput;
       readonly SimulationResult baseResult;
       readonly Lazy<ILoadPricer?> pricer;   // what a candidate costs (null: the greedy simulation's)
-      DateTime now, currentSlot, farFuture, tomorrowMax, priceHorizonEnd;
+      DateTime now, currentSlot, tomorrowMax, priceHorizonEnd;
       DateTime? previousEnd, readyBy;
       bool wasActive, decided;
       List<ExtraLoad> previousLoads = [];
@@ -805,10 +805,8 @@ namespace NetDeamon.apps.PVControl
         // Today's and tomorrow's window ends (capped to full session duration if shorter).
         // Fall back to far-future when no PV is forecast (null) so the session is only
         // bounded by durationMinutes — same behaviour as the old PVWindows fallback.
-        // The field: the Optimal/Priority rulesets read it for a recovery session's end on a day without relevant PV — a
-        // local hid it (DateTime.MinValue there: no recovery session planned). FindLoadWindow is private and reads live
-        // HA: not unit tested (review 2026-12-18).
-        farFuture       = currentSlot.AddDays(2);
+        // FindLoadWindow is private and reads live HA: not unit tested (its conditions: FindWindowConditionTests).
+        var farFuture   = currentSlot.AddDays(2);
         var todayMax    = Min(EndFor(currentSlot), baseResult.LastRelevantPVEnergyToday    ?? farFuture);
         tomorrowMax = Min(EndFor(currentSlot), baseResult.FirstRelevantPVEnergyTomorrow ?? farFuture);
 
@@ -894,7 +892,7 @@ namespace NetDeamon.apps.PVControl
       // MinWindowMinutes (it ends cleanly via "target reached" next cycle, so a marginal window
       // flipping on/off isn't a concern), no minimum is configured, or the window itself is
       // already at least that long. Shared by every "found a session" call site below —
-      // FindMax and each real-time gate's recovery-slot prediction — so the guard's definition
+      // FindMax and the scheduled sessions — so the guard's definition
       // can't drift between them.
       bool MeetsMinWindow(DateTime start, DateTime end) =>
         durationMinutes < load.Config.MinWindowMinutes ||
@@ -1001,39 +999,6 @@ namespace NetDeamon.apps.PVControl
 
         if (!wasActive && currentSoC < preferred)
         {
-          // Even though we can't start now, scan the base trajectory for when SoC is predicted
-          // to recover to preferred, then search for a valid window from that point so the
-          // dashboard can show a predicted start/end time.
-          var recoverySlot = baseResult.Slots
-            .Where(s => s.Time > currentSlot && s.SoC >= preferred)
-            .Select(s => s.Time)
-            .FirstOrDefault();
-
-          if (recoverySlot != default)
-          {
-            bool recoveryIsToday = recoverySlot.Date == now.Date;
-            var  pvEnd     = recoveryIsToday ? baseResult.LastRelevantPVEnergyToday
-                                             : baseResult.LastRelevantPVEnergyTomorrow;
-            var  recoveryMax = Min(EndFor(recoverySlot), pvEnd ?? farFuture);
-
-            if (recoveryMax > recoverySlot)
-            {
-              var end = SessionPlanner.FindMaxSessionEnd(recoverySlot, recoveryMax,
-                e => RunSimFrom(recoverySlot, e),
-                sim => (recoveryIsToday ? sim.WillReachMaxSocToday : sim.WillReachMaxSocTomorrow)
-                       && sim.IsOvernightMinSocOk() && !sim.HasNewGridVs(baseResult));
-
-              if (end is not null && MeetsMinWindow(recoverySlot, end.Value))
-              {
-                SetResult(
-                  [session.Between(recoverySlot, end.Value)],
-                  false,
-                  $"Optimal: SoC {currentSoC}% < preferred {preferred}% — expected start ~{recoverySlot:HH:mm}", end);
-                return;
-              }
-            }
-          }
-
           SetResult([], false,
             $"Optimal: SoC {currentSoC}% < preferred min {preferred}% — waiting for battery to charge", null);
           return;
@@ -1180,40 +1145,6 @@ namespace NetDeamon.apps.PVControl
               reason = $"{load.Mode}: SoC {currentSoC}% < restart floor {restartFloor}% (need {pvRestartFloor}%+ before a PV-covered restart is even considered) — waiting for battery to recover";
             else
               reason = $"{load.Mode}: SoC {currentSoC}% < restart floor {restartFloor}% (net PV {netPvW}W < {chargeRateW}W needed) — waiting for battery to recover or PV to cover the load";
-
-            // Even though we can't start now, scan the base trajectory for when SoC is predicted
-            // to recover past the (PV-independent) restart floor, then search for a valid window
-            // from that point so the dashboard can still show a predicted start/end/SoC — same
-            // recovery-slot pattern as Optimal's ruleset. Only while stopped: a session being
-            // force-stopped by a real SoC drop has nothing to predict.
-            if (!wasActive)
-            {
-              var recoverySlot = baseResult.Slots
-                .Where(s => s.Time > currentSlot && s.SoC >= restartFloor)
-                .Select(s => s.Time)
-                .FirstOrDefault();
-
-              if (recoverySlot != default)
-              {
-                bool recoveryIsToday = recoverySlot.Date == now.Date;
-                var pvEnd = recoveryIsToday ? baseResult.LastRelevantPVEnergyToday : baseResult.LastRelevantPVEnergyTomorrow;
-                var recoveryMax = Min(EndFor(recoverySlot), pvEnd ?? farFuture);
-
-                if (recoveryMax > recoverySlot)
-                {
-                  var end = SessionPlanner.FindMaxSessionEnd(recoverySlot, recoveryMax, e => RunSimFrom(recoverySlot, e),
-                    sim => sim.IsOvernightMinSocOk() && !sim.HasNewGridVs(baseResult));
-
-                  if (end is not null && MeetsMinWindow(recoverySlot, end.Value))
-                  {
-                    SetResult(
-                      [session.Between(recoverySlot, end.Value)],
-                      false, $"{reason} — expected start ~{recoverySlot:HH:mm}", end);
-                    return;
-                  }
-                }
-              }
-            }
 
             SetResult([], false, reason, null);
             return;
