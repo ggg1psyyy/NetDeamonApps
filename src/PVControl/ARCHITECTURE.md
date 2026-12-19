@@ -2163,7 +2163,11 @@ a substitute for their mode forgot.
   it); at 50–90 % clouds of 5–15 minutes cut it by 0 min–2 h 15. Run separately, the short-term part caused the drop
   (12:15), the day ratio alone (actual/forecast so far) cost 15–30 minutes. A running session is now judged without
   the short-term part (`WithRunningAvgCorrection(…, nearTerm: false)`): the cloud case runs to 16:15. A start keeps
-  the full correction — nothing starts under a cloud. Applies to any running session in Optimal's ruleset (the EV's
-  PriorityPlus runs it first); in winter nothing changes (100 % today isn't reached). The price: a cloud that stays
+  the full correction — nothing starts under a cloud. The same for Priority (the user: no mode checks the same
+  thing differently, each builds on the one below — one forecast in `FindMax`, `OptimalHolds` = `PriorityHolds` +
+  100 % today): its 15-minute cloud at 30 % ended the session at 12:15 too, now 17:45. In winter Optimal changes
+  nothing (100 % today isn't reached); Priority's running sessions ride out a cloud too. The price: a cloud that stays
   is bridged longer — stepped quarter by quarter (EV 3.7 kW draining ~33 %/h), the session ended at 20–25 % SoC with
   the short-term part and at 13–20 % without (12:35…14:20, by the slow day ratio or the stop floor of 15 %); the day ratio moves slowly.
+  Priority the same: 20–25 % with the short-term part, at its gate (the preferred minimum, 20 %) without (the test's
+  quarter steps of ~8 % overshoot to 13 %; the live gate stops within a cycle).
