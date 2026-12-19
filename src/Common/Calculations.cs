@@ -151,6 +151,9 @@ namespace NetDeamon.apps
     private float _base = float.NaN;   // the last reading that counted; none yet
     private float? _drop;                // a drop's reading, not confirmed yet
 
+    /// <summary>The last reading that counted (the meter's level as read); null before the first.</summary>
+    public float? Base => float.IsNaN(_base) ? null : _base;
+
     /// <summary>The increase since the last reading that counted; 0 for the first reading and while a drop is unconfirmed.
     /// A drop is confirmed by a different reading still down — the same one read again (a reader called every cycle)
     /// confirms nothing.</summary>

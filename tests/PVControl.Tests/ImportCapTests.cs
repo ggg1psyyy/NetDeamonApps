@@ -32,6 +32,11 @@ public class ImportCapTests
     Assert.Contains("house load unavailable", blind.Reason);
     var first = ImportCapGuard.Blind(default, "grid", 30);   // no decision yet: no battery limit, loads paused
     Assert.Equal((30d, true), (first.ChargeLimitA, first.PauseExtraLoads));
+    // A pause restored after a restart is a decision without a limit (Unlimited(…, pause: true)): blind on top of it the
+    // battery keeps its current. `default with { pause }` (review rerun 2026-12-18) had a reason, so Blind kept its 0 A.
+    var restored = ImportCapGuard.Blind(ImportCapGuard.Unlimited(30, "paused before the restart", pause: true), "grid", 30);
+    Assert.Equal((30d, true), (restored.ChargeLimitA, restored.PauseExtraLoads));
+    Assert.Equal(0d, ImportCapGuard.Blind(default(GuardDecision) with { PauseExtraLoads = true, Reason = "x" }, "grid", 30).ChargeLimitA);
   }
 
   static readonly DateTime T0 = new(2026, 10, 25, 9, 30, 0);

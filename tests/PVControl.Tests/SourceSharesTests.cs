@@ -115,11 +115,28 @@ public class SourceSharesTests
   {
     // The export counter unavailable at a quarter boundary: the row stored total 0 and export −(last total),
     // the next row then booked the whole counter as export.
-    Assert.Equal((2_410_500f, 1_500f), CostTracker.CounterBooking(2_410_500, 2_409_000));
-    Assert.Equal((2_410_500f, 0f), CostTracker.CounterBooking(null, 2_410_500));
-    Assert.Equal((2_412_000f, 1_500f), CostTracker.CounterBooking(2_412_000, 2_410_500)); // counts on from the kept total
-    Assert.Equal((100f, 0f), CostTracker.CounterBooking(100, null));                      // first row: nothing to compare with
-    Assert.Equal((50f, 0f), CostTracker.CounterBooking(50, 100));                          // a replaced counter: never negative
+    var reader = new CounterReader();
+    Assert.Equal((2_410_500f, 1_500f), CostTracker.CounterBooking(reader, 2_410_500, 2_409_000));      // seeded by the stored total
+    Assert.Equal((2_410_500f, 0f), CostTracker.CounterBooking(reader, null, 2_410_500));
+    Assert.Equal((2_412_000f, 1_500f), CostTracker.CounterBooking(reader, 2_412_000, 2_410_500)); // counts on from the kept total
+    Assert.Equal((100f, 0f), CostTracker.CounterBooking(new CounterReader(), 100, null));         // first row: nothing to compare with
+  }
+
+  [Fact]
+  public void CounterBooking_AZeroBlip_KeepsTheTotal_AResetConfirmedByTheNextReading()
+  {
+    // Review rerun 2026-12-18: a "0" read at a quarter boundary is a number — it went in as the row's total and the next
+    // row booked the whole lifetime counter as export. Now a drop waits for a confirming reading (CounterReader's rule).
+    var reader = new CounterReader();
+    var blip = CostTracker.CounterBooking(reader, 0, 2_410_500);
+    Assert.Equal((2_410_500f, 0f), blip);
+    Assert.Equal((2_412_000f, 1_500f), CostTracker.CounterBooking(reader, 2_412_000, blip.Total));
+    // a replaced counter: still down at the next row and different → a reset, counted from 0 (CounterReader's rule)
+    reader = new CounterReader();
+    var drop = CostTracker.CounterBooking(reader, 50, 100);
+    Assert.Equal((100f, 0f), drop);
+    Assert.Equal((100f, 0f), CostTracker.CounterBooking(reader, 50, drop.Total));   // the same down reading confirms nothing
+    Assert.Equal((80f, 80f), CostTracker.CounterBooking(reader, 80, 100));
   }
 
   // ── Price lookup ─────────────────────────────────────────────────────────────────────

@@ -141,15 +141,14 @@ namespace NetDeamon.apps.PVControl.Managers
       {
         if (PowerAverage is not null)
         {
-          int avg = PowerAverage.GetAverage();
-          if (avg > Config.MinActivePowerW) return avg;
+          if (PowerAverage.Average is { } avg && avg > Config.MinActivePowerW) return avg;
         }
         return LearnedPowerW;
       }
     }
 
     /// <summary>True while the load measurably draws power.</summary>
-    public bool IsDrawingPower => PowerAverage is not null && PowerAverage.GetAverage() > Config.MinActivePowerW;
+    public bool IsDrawingPower => PowerAverage?.Average is { } avg && avg > Config.MinActivePowerW;
 
     /// <summary>Energy still needed to reach TargetLevel, in Wh.</summary>
     public int EnergyNeededWh => NeededWh(TargetLevel, CurrentLevel, EnergyPerLevelKwh);

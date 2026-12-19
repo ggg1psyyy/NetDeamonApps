@@ -95,21 +95,23 @@ namespace NetDeamon.apps
     {
       get { return _Values.Count; }
     }
-    /// <summary>Average of the values in the window.</summary>
-    /// <returns>Rounded average; int.MinValue without any value.</returns>
-    public int GetAverage()
+    /// <summary>
+    /// Average of the values in the window; null without any value yet (a sensor unavailable since the start). It was
+    /// int.MinValue, which callers' <c>?? 0</c> didn't catch: the import cap's extra loads summed to −2.1 GW (review
+    /// 2026-12-18).
+    /// </summary>
+    public int? Average
     {
-      if (_Values.Count == 0)
-        return int.MinValue;
-      Prune();
-      return (int)Math.Round(_Values.Average(v => v.value), 0);
+      get
+      {
+        if (_Values.Count == 0) return null;
+        Prune();
+        return (int)Math.Round(_Values.Average(v => v.value), 0);
+      }
     }
 
-    /// <summary>Same as <see cref="GetAverage"/>.</summary>
-    public int CurrentAverage
-    {
-      get => GetAverage();
-    }
+    /// <summary>Average of the values in the window, 0 W without any value yet (<see cref="Average"/> to tell).</summary>
+    public int GetAverage() => Average ?? 0;
     /// <summary>Drops all values and starts again with 0.</summary>
     public void Reset()
     {

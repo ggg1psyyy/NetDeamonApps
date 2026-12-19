@@ -432,7 +432,7 @@ public class PriceListTests
     Assert.Equal(InverterModes.grid_only,
       HouseEnergy.LiveRules(new InverterState(InverterModes.normal), true, false, true, 25, 25, deficit: 300 + active > 1000).Mode);
     // a load drawing above its minimum counts, one under it (standby) not, an average with no value yet
-    // (RunningIntAverage: int.MinValue — the sum went to −2.1 GW) not either
+    // (RunningIntAverage gave int.MinValue — the sum went to −2.1 GW; now 0) not either
     Assert.Equal(1930 + 2000, HouseEnergy.ActiveLoadW([(1930, 100), (50, 100), (int.MinValue, 100)], 2000));
   }
 

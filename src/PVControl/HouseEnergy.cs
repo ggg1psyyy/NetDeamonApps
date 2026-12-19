@@ -244,12 +244,22 @@ namespace NetDeamon.apps.PVControl
     /// drawing above their minimum, plus the warm-water heating. The one sum both for taking them out and for putting
     /// them back (<see cref="LoadSchedulingDecision.FloorHold"/>'s deficit) — the deficit added the loads back without the warm water, so a
     /// heating at the enforced minimum read as no deficit and normal ran through the floor (review 2026-12-18). An
-    /// average with no value yet (<see cref="RunningIntAverage.GetAverage"/>: int.MinValue) isn't above any minimum.
+    /// average with no value yet (<see cref="RunningIntAverage.GetAverage"/>: 0) isn't above any minimum.
     /// </summary>
     /// <param name="loads">Each schedulable load's average power and its minimum active power, W.</param>
     /// <param name="warmWaterW">The warm-water heating's power, W (0 while it doesn't heat).</param>
     public static int ActiveLoadW(IEnumerable<(int AverageW, int MinActiveW)> loads, int warmWaterW) =>
       loads.Where(l => l.AverageW > l.MinActiveW).Sum(l => l.AverageW) + warmWaterW;
+
+    /// <summary>
+    /// <see cref="LoadSchedulingDecision.FloorHold"/>'s deficit: the house (its average plus the loads it leaves out,
+    /// <see cref="ActiveLoadW"/>) takes more than PV gives. A house load with no reading yet counts as a deficit — at the
+    /// enforced minimum a hold is the safe side (it read int.MinValue, no deficit: normal through the floor).
+    /// </summary>
+    /// <param name="houseAvgW">The house load's average without the loads, W; null = no reading yet.</param>
+    /// <param name="activeLoadW">The loads it leaves out, W.</param>
+    /// <param name="pvW">PV's average, W.</param>
+    public static bool Deficit(int? houseAvgW, int activeLoadW, int pvW) => houseAvgW is not { } h || h + activeLoadW > pvW;
 
     /// <summary>Warm-water tank planner; null when not configured.</summary>
     public WarmWaterController? WarmWater { get; }
@@ -365,7 +375,7 @@ namespace NetDeamon.apps.PVControl
         else if (diff > 0)
         {
           // Energy source: PV (free) → grid → battery (avg cost per kWh delivered) — same calculation as the battery's cost.
-          int schedPowerW = schedLoad.PowerAverage?.GetAverage() ?? schedLoad.LearnedPowerW;
+          int schedPowerW = schedLoad.PowerAverage?.Average ?? schedLoad.LearnedPowerW;
           float effectivePrice = PricePerKwh(
             SourceShares.ForLoad(schedPowerW, Battery.CurrentAverageBatteryChargeDischargePower, CurrentAverageGridPower));
 
@@ -498,7 +508,9 @@ namespace NetDeamon.apps.PVControl
         FixedImportPeriods = importPlan.Fixed,
         PublishedPricesUntil = Prices.PriceListImport.End,
         LoadPredictionWh = Prediction_Load.TodayAndTomorrow,
-        PVPredictionWh = NetEnergyPrediction.WithRunningAvgCorrection(Prediction_PV.TodayAndTomorrow, _pvRunningAverage.GetAverage(), ActualPVEnergyTodayWh(), now),
+        PVPredictionWh = _pvRunningAverage.Average is { } pvAvgW
+          ? NetEnergyPrediction.WithRunningAvgCorrection(Prediction_PV.TodayAndTomorrow, pvAvgW, ActualPVEnergyTodayWh(), now)
+          : Prediction_PV.TodayAndTomorrow,
         ExtraLoads = extraLoads ?? [],
         EnableCheapForceCharge = EnableCheapForceCharge,
         OpportunisticDischarge = OpportunisticDischarge,
@@ -1148,7 +1160,7 @@ namespace NetDeamon.apps.PVControl
         {
           int socFloor = _house.Battery.PreferredMinimalSoC;
           int currentSoC = _house.Battery.BatterySoc;
-          int netPvW = _house.CurrentAveragePVPower - _house.CurrentAverageHouseLoad;
+          int netPvW = _house.NetPvForLoadsW;
 
           if (!LoadSchedulingDecision.PrioritySoCGateOk(wasActive, currentSoC, socFloor, netPvW, chargeRateW, PrioritySoCHysteresisPct, PvBypassMinSocBufferPct))
           {
@@ -1440,7 +1452,7 @@ namespace NetDeamon.apps.PVControl
       planned = LiveRules(planned, Prices.HasImportPriceAt(now),
         SchedulableLoads.Any(l => l.IsDrawingPower && l.ExtraLoads.Any(e => e.FromGrid && e.Covers(now))),
         Battery.EnforcePreferredSoC, Battery.BatterySoc, Battery.HardFloorPct,
-        deficit: CurrentAverageHouseLoad + ActiveSchedulableLoadPowerW() > CurrentAveragePVPower);
+        deficit: Deficit(_loadRunningAverage.Average, ActiveSchedulableLoadPowerW(), CurrentAveragePVPower));
 
       // ── Inverter bug fix ──────────────────────────────────────────────────────────────
       // An inverter that fails to switch to the battery in "normal" mode at low house loads
@@ -1475,6 +1487,13 @@ namespace NetDeamon.apps.PVControl
 
     /// <summary>PV power, 15-min average, W.</summary>
     public int CurrentAveragePVPower => _pvRunningAverage.GetAverage();
+
+    /// <summary>
+    /// PV left for the extra loads, W: PV's average less the house load's (which leaves the drawing loads out already —
+    /// <see cref="ActiveLoadW"/>). The published <c>net_pv_w</c> took a load's power out a second time and showed a
+    /// surplus that big too high (review 2026-12-18).
+    /// </summary>
+    public int NetPvForLoadsW => CurrentAveragePVPower - CurrentAverageHouseLoad;
 
     private readonly CounterInterpolator _pvEnergyToday = new(100);
 

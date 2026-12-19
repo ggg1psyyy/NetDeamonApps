@@ -362,13 +362,17 @@ namespace NetDeamon.apps.PVControl
 
     // ── Component price breakdowns (need config, no dedicated PriceList) ────────────────────
 
-    /// <summary>Gross import price now without the network fee, €/kWh.</summary>
+    /// <summary>
+    /// Gross import price now without the network fee, €/kWh. Outside the list the mean, as the gross sum's price
+    /// (<see cref="PriceList.GetPriceOrMean"/>) — with 0 the energy-only sum booked only the addition and the three import
+    /// sums no longer added up (review 2026-12-18). Reads the live price lists; the lookup is tested in PriceListTests.
+    /// </summary>
     public float CurrentEnergyImportPriceEnergyOnly
     {
       get
       {
         var now = System.DateTime.Now;
-        return CalculateBruttoPriceImport(PriceListNettoImport.GetPrice(now), false, now);
+        return CalculateBruttoPriceImport(PriceListNettoImport.GetPriceOrMean(now), false, now);
       }
     }
 

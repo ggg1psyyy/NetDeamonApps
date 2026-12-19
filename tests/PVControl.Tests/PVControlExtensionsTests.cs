@@ -202,6 +202,24 @@ public class PVControlExtensionsTests
   }
 
   [Fact]
+  public void RunningIntAverage_NoValueYet_NullNotIntMin_TheCallersSeeNoReading()
+  {
+    // A sensor unavailable since the start fed nothing: the average was int.MinValue and `?? 0` didn't catch it — the
+    // import cap's extra loads summed to −2.1 GW, the floor hold saw no deficit (review rerun 2026-12-18). Not unit
+    // tested (they read live HA state in the 15-s cycle): HouseEnergy.NetPvForLoadsW (net_pv_w), the loads' pause before
+    // the planning and the planners' normal during an SoC outage (PVControl.ScheduledOperationsCore), the energy-only
+    // import price (PriceManager — its lookup, GetPriceOrMean, is tested in PriceListTests).
+    var avg = new RunningIntAverage(TimeSpan.FromMinutes(2));
+    Assert.Null(avg.Average);
+    Assert.Equal(0, avg.GetAverage());
+    Assert.True(NetDeamon.apps.PVControl.HouseEnergy.Deficit(avg.Average, 0, 1000));          // no house reading: hold at the floor (safe side)
+    Assert.False(NetDeamon.apps.PVControl.HouseEnergy.Deficit(300, 0, 1000));
+    Assert.True(NetDeamon.apps.PVControl.HouseEnergy.Deficit(300, 2000, 1000));
+    avg.AddValue(800);
+    Assert.Equal(800, avg.Average);
+  }
+
+  [Fact]
   public void RunningIntAverage_LatestValueStaysWhenAllExpired()
   {
     var t = new DateTime(2026, 10, 22, 12, 0, 0, DateTimeKind.Utc);

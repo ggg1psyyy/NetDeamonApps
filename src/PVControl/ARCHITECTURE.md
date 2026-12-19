@@ -2108,4 +2108,22 @@ a substitute for their mode forgot.
   same cost), one charges tomorrow two quarters longer on VPP (2026-11-07 09:45); the steered paths per block (VPP/bulk)
   otherwise identical. Not done: starting from the reading + 0.5 % (the live
   rules compare the whole-% reading — a question for the user).
-
+- **Review rerun (2026-12-18).** The four reviews again on the result; what they found in today's work:
+  - *An average with no reading yet* was int.MinValue (`RunningIntAverage`); the callers' `?? 0` didn't catch it — a
+    load's power sensor unavailable at the start made the import cap's extra loads −2.1 GW. Now `Average` is null
+    then, `GetAverage()` 0; the cost booking falls back to the load's learned power, the PV/load corrections skip, and
+    the floor hold counts an unknown house load as a deficit (`HouseEnergy.Deficit`: the hold is the safe side).
+  - *The loads' pause* ran only in the SoC-unavailable branch and in `PublishLoadsAsync` after the planning — a cycle
+    that threw in between left the EV charging past the cap. Now every cycle right after the cap and off-grid step.
+  - *A restart with the loads paused* restored `default with { pause }` — with a reason, so a blind cycle on top kept its
+    0 A; now a decision without a limit (`ImportCapGuard.Unlimited(…, pause: true)`).
+  - *An SoC outage* left the planners on the mode from before it (a stopped charge went on as running); now normal, as
+    after a restart during one.
+  - *The cost log's export counter*: a "0" at a quarter boundary is a number — the row's total, then the next row booked
+    the lifetime counter. `CostTracker.CounterBooking` reads it through a `CounterReader` seeded with the last row's
+    total: a drop waits for a different reading still down (the import and battery counters' rule — two different low
+    readings in a row still read as a reset, its known limit).
+  - *`net_pv_w`* took the load's power out of a house load that leaves it out already (`HouseEnergy.NetPvForLoadsW`,
+    also the Priority gate's); *the energy-only import price* used 0 outside the list, the gross sum the mean.
+  - *The shadow report* judged the greedy plan from its own mode, the DP's from the steered one
+    (`PlanEvaluation.Evaluate(result, o, running)`).

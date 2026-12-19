@@ -912,6 +912,8 @@ namespace NetDeamon.apps.PVControl
     ];
     private ImportCap.QuarterResult? _lastOverCap;
     private double?[]? _costImportSince;
+    /// <summary>The export counter as the cost log reads it (<see cref="CostTracker.CounterBooking"/>).</summary>
+    private readonly CounterReader _costExport = new();
     /// <summary>Mode published last (and since when): a started grid charge runs at least
     /// <see cref="InverterCommand.MinChargeRun"/>.</summary>
     private InverterState _publishedState = new(InverterModes.normal);
@@ -1118,7 +1120,7 @@ namespace NetDeamon.apps.PVControl
         (_publishedState, _publishedStateSince) = (new InverterState(sent.Mode, ForceChargeReasons.None, sent.ChargeEnabled, sent.ExportAllowed) { Bulk = sent.Bulk },
           _inverterCommandIssued);
       if (_modeEntity.TryGetJsonAttribute("extra_loads_paused", out var paused) && paused.ValueKind == System.Text.Json.JsonValueKind.True)
-        _importCap = _importCap with { PauseExtraLoads = true, Reason = "paused before the restart" };
+        _importCap = ImportCap.ImportCapGuard.Unlimited(PVCC_Config.MaxBatteryChargeA, "paused before the restart", pause: true);
     }
 
     /// <summary>When the states are re-read a second time after the start.</summary>
@@ -1454,6 +1456,11 @@ namespace NetDeamon.apps.PVControl
         _socUnavailableLogged = true;
       }
       _publishedState = new InverterState(InverterModes.normal);
+      // The planners continue from what runs: normal, as after a restart during an outage (RestartStateTests) — they
+      // kept the mode from before it, and a charge that had stopped went on as running (review 2026-12-18).
+      _steeredState = _publishedState;
+      _house.RunningState = _publishedState;
+      _house.RestorePlanMode(_publishedState);
       var attributes = InverterCommandAttributes(UpdateInverterCommand(_publishedState, now, null), null);
       attributes["next_charge_window_start"] = "none";
       attributes["next_charge_window_end"] = "none";
@@ -1475,6 +1482,9 @@ namespace NetDeamon.apps.PVControl
       // Independent of the battery SoC: the cap holds even while PVControl doesn't plan.
       await ImportCapCycleAsync(now);
       ObserveOffGrid(now);
+      // The cap's and off-grid's pause reaches the loads' switches before anything that can throw (a cycle that threw
+      // in the planning never switched the EV off — review 2026-12-18); only off, PublishLoadsAsync decides the rest.
+      await PauseLoadsAsync(now);
       // Short SoC dropouts are bridged with the last good value (BatteryState.BatterySoc); after
       // SoCMaxHold nothing is decided from the battery — the inverter runs in its own normal mode.
       if (_house.Battery.IsSoCUnavailable(now))
@@ -1482,10 +1492,8 @@ namespace NetDeamon.apps.PVControl
         await PublishSoCUnavailableAsync(now);
         _lastOkCycle = now;
         _house.Prices.UpdatePriceList(now);   // the cost log's prices (replanned once the SoC is back)
-        // What doesn't decide from the battery runs on: the import cap's and off-grid's pause reaches the loads' switches
-        // (it didn't: the cap decided but the EV ran on) — only the pause, nothing is switched on from a stale plan —,
-        // the tariff roll, the cost log (else one row booked several quarters at one price after the outage).
-        await PauseLoadsAsync(now);
+        // What doesn't decide from the battery runs on (the loads' pause above): the tariff roll, the cost log (else one
+        // row booked several quarters at one price after the outage).
         await RollTariffsAsync(now);
         await LogCostsAsync(now);
         return;
@@ -1494,6 +1502,7 @@ namespace NetDeamon.apps.PVControl
       {
         PVCC_Logger.LogInformation("Battery SoC available again ({SoC}%), resuming control", _house.Battery.BatterySoc);
         _socUnavailableLogged = false;
+        _house.RequestReplan("SoC available again");   // the DP plans from normal at once, not from a plan made before
       }
       if (_house.Weather is { } weather)
         await weather.RefreshIfDueAsync(now);
@@ -1593,8 +1602,8 @@ namespace NetDeamon.apps.PVControl
 
     /// <summary>The schedulable loads' charge_now switches and their plan attributes.</summary>
     /// <param name="now">Current time.</param>
-    /// <summary>While the SoC is unavailable (no planning): a running load the import cap or an off-grid phase pauses is
-    /// switched off — the same rule as <see cref="PublishLoadsAsync"/>, nothing switched on.</summary>
+    /// <summary>Every cycle before the planning (also while the SoC is unavailable): a running load the import cap or an
+    /// off-grid phase pauses is switched off — the same rule as <see cref="PublishLoadsAsync"/>, nothing switched on.</summary>
     /// <param name="now">Current time.</param>
     private async Task PauseLoadsAsync(DateTime now)
     {
@@ -1618,8 +1627,7 @@ namespace NetDeamon.apps.PVControl
         string? pausedBy = !capPaused ? null : _offGrid.Paused ? $"Off-grid: paused ({_offGrid.Reason})" : $"Import cap: paused ({_importCap.Reason})";
         load.ObserveSwitch(load.ChargeNow && !capPaused, now);
         await PVCC_EntityManager.SetStateAsync(load.ChargeNowEntity.EntityId, load.ChargeNow && !capPaused ? "ON" : "OFF");
-        int powerAvgW = load.PowerAverage?.GetAverage() ?? 0;
-        int netPvW = _house.CurrentAveragePVPower - Math.Max(0, _house.CurrentAverageHouseLoad - powerAvgW);
+        int netPvW = _house.NetPvForLoadsW;
         // The whole plan: the current/next session plus any planned follow-ups.
         var allSessions = load.ExtraLoads.Concat(load.PlannedSessions).ToList();
         var chargeTimeline = _house.Prediction_BatterySoC.TodayAndTomorrow
@@ -1644,7 +1652,7 @@ namespace NetDeamon.apps.PVControl
           target_level = load.TargetLevel,
           current_level = load.CurrentLevel,
           level_unit = load.Config.LevelUnit,
-          power_avg_w = powerAvgW,
+          power_avg_w = load.PowerAverage?.GetAverage() ?? 0,
           net_pv_w = netPvW,
           charge_start_predicted = load.ExtraLoads.Count > 0 ? load.ExtraLoads[0].StartTime.ToISO8601() : "n/a",
           charge_end_predicted = chargeEndPredicted?.ToISO8601() ?? "n/a",
@@ -2104,8 +2112,9 @@ namespace NetDeamon.apps.PVControl
           float gridImport = (float)((importCounter.IncreaseSince(_costImportSince) ?? 0) * 1000);
           float totalImportEnergy = importCounter.ActiveValue is { } kwh ? (float)(kwh * 1000) : _lastCostsEntry.GridImportTotal ?? 0;
           _costImportSince = importCounter.Snapshot();
-          // An unavailable export counter keeps the last total and books 0 (the import side falls back the same way).
-          var (totalExportEnergy, gridExport) = CostTracker.CounterBooking(
+          // An unavailable export counter or an unconfirmed drop keeps the last total and books 0 (the import side falls
+          // back the same way).
+          var (totalExportEnergy, gridExport) = CostTracker.CounterBooking(_costExport,
             PVCC_Config.TotalExportEnergyEntity.TryGetStateValue(out float exportNow) ? exportNow : null, _lastCostsEntry.GridExportTotal);
           var basePriceEntry = _house.Prices.PriceListNetto.OrderBy(p => p.StartTime).LastOrDefault(p => p.StartTime < _nextQuarterHour);
           var basePrice = basePriceEntry.Price;

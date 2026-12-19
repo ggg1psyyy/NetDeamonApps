@@ -113,6 +113,31 @@ public class DpShadowTests : TestBase, IDisposable
   }
 
   [Fact]
+  public void Report_TheGreedyPlanJudgedFromTheRunningMode_AsTheDp()
+  {
+    // Review 2026-12-18: the DP plans from the steered mode (a running top-up at 24 %), the greedy simulation ran from its
+    // own (hold); the report judged the greedy plan's first quarter from its own mode — its stop under the band free, the
+    // DP's paid. Both from what runs now. On the stored enforced snapshots (also 2026-12-18 10:45) the greedy plan charges
+    // at 24–26 % as well, so the two reports can't differ here: this checks the plumbing only (it passes also if Report
+    // ignored `running`); what the running mode changes is pinned below on the same quarters judged from two modes.
+    var bytes = System.IO.File.ReadAllBytes(System.IO.Path.Combine(AppContext.BaseDirectory, "Data", "forecast_snapshot_2026-12-17_2000.json.gz"));
+    var snap = ForecastSnapshot.FromBytes(bytes) with { CurrentMode = InverterModes.grid_only, StartSocPercent = 24 };
+    var greedy = EnergySimulator.Simulate(snap.ToInput());
+    var running = new InverterState(InverterModes.force_charge, ForceChargeReasons.PreferredMinimum);
+    var dp = BatteryDpPlanner.Plan(DpSteering.RunningInput(greedy.Input, running), snap.Options);
+    var r = DpShadow.Report(greedy, dp, snap.StartTime, 1, snap.Options!, running);
+    Assert.Equal(PlanEvaluation.Evaluate(greedy, snap.Options!, running).Total, r.Greedy.Total, 4);
+    Assert.Equal(PlanEvaluation.Evaluate(greedy, snap.Options!).Total, DpShadow.Report(greedy, dp, snap.StartTime, 1, snap.Options!).Greedy.Total, 4);
+    // the same first quarter (a hold at 24 %) costs more after a running charge than after a hold: the stop under the band
+    var lossy = greedy.Input.WithBatteryLosses();
+    var quarter = new[] { (snap.StartTime, 24.0, 0, 0, InverterModes.grid_only) };
+    int end = lossy.SocToWh(24);
+    float afterCharge = PlanEvaluation.Evaluate(lossy.WithCurrentMode(running), quarter, end, snap.Options!).Total;
+    float afterHold = PlanEvaluation.Evaluate(lossy.WithCurrentMode(new InverterState(InverterModes.grid_only)), quarter, end, snap.Options!).Total;
+    Assert.True(afterCharge > afterHold + 0.1f, $"{afterCharge} vs {afterHold}");
+  }
+
+  [Fact]
   public void Report_ComparesBothPlansUnderTheOneModel()
   {
     var input = Input(Day.AddHours(22), 29);

@@ -187,11 +187,20 @@ public class CostTracker
   /// <summary>
   /// Booking of a total counter in the cost log (import, export): the total to store and the increase
   /// since the last row. An unreadable counter keeps the last total and books 0 — a 0 total made the
-  /// row's export negative and the next row book the whole counter as export.
+  /// row's export negative and the next row book the whole counter as export. The readings go through a
+  /// <see cref="CounterReader"/> (seeded with the last row's total): a "0" blip at a quarter boundary is a number — it
+  /// went in as the row's total and the next row booked the lifetime counter (review rerun 2026-12-18); now the drop
+  /// waits for a confirming reading and the row keeps the level that counted.
   /// </summary>
+  /// <param name="reader">The counter's reader for the cost log (one per counter, kept across rows).</param>
   /// <param name="reading">The counter now; null = unavailable.</param>
   /// <param name="lastTotal">Total of the last row; null = none yet.</param>
   /// <returns>Total and increase (never negative), in the counter's unit.</returns>
-  public static (float Total, float Increase) CounterBooking(float? reading, float? lastTotal) =>
-    reading is { } r ? (r, lastTotal is { } last ? Math.Max(0, r - last) : 0) : (lastTotal ?? 0, 0);
+  public static (float Total, float Increase) CounterBooking(CounterReader reader, float? reading, float? lastTotal)
+  {
+    if (reader.Base is null && lastTotal is { } last) reader.Next(last);   // after a start: counts on from the stored total
+    if (reading is not { } r) return (reader.Base ?? 0, 0);
+    float increase = reader.Next(r);
+    return (reader.Base ?? r, increase);
+  }
 }

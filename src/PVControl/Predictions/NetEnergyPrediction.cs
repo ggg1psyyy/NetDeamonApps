@@ -50,11 +50,11 @@ namespace NetDeamon.apps.PVControl.Predictions
       else if (PVCC_Config.TodayPVEnergyEntity.TryGetStateValue(out float pvWh))
         actualPVWh = (int)pvWh;
 
-      var correctedPV = _AdjustToRunningAverage
-        ? WithRunningAvgCorrection(_SolarForecast.TodayAndTomorrow, _CurrentPV.GetAverage(), actualPVWh, now)
+      var correctedPV = _AdjustToRunningAverage && _CurrentPV.Average is { } pvAvgW
+        ? WithRunningAvgCorrection(_SolarForecast.TodayAndTomorrow, pvAvgW, actualPVWh, now)
         : _SolarForecast.TodayAndTomorrow;
-      var correctedLoad = _AdjustToRunningAverage
-        ? WithRunningAvgCorrection(_LoadPrediction.TodayAndTomorrow, _CurrentLoad.GetAverage(), now)
+      var correctedLoad = _AdjustToRunningAverage && _CurrentLoad.Average is { } loadAvgW
+        ? WithRunningAvgCorrection(_LoadPrediction.TodayAndTomorrow, loadAvgW, now)
         : _LoadPrediction.TodayAndTomorrow;
 
       var missingPV = new List<DateTime>();

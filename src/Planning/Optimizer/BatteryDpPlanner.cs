@@ -367,9 +367,12 @@ public static class PlanEvaluation
   /// path and the end those decisions lead to, so both plans are judged alike.</summary>
   /// <param name="result">The simulation.</param>
   /// <param name="o">Options.</param>
-  public static PlanCost Evaluate(SimulationResult result, DpOptions o)
+  /// <param name="running">The mode running now (the DP's input's, <see cref="DpSteering.RunningInput"/>); null = the
+  /// simulation's own. The first quarter's rules (a running charge's stop, <see cref="ChargeStopUnderBand"/>) judge both
+  /// plans from what runs — the greedy plan was judged from its own mode, the DP's from the steered one (review 2026-12-18).</param>
+  public static PlanCost Evaluate(SimulationResult result, DpOptions o, InverterState? running = null)
   {
-    var input = result.Input.WithBatteryLosses();
+    var input = DpSteering.RunningInput(result.Input, running).WithBatteryLosses();
     var path = result.EnergyPathWh(input);
     var slots = result.Slots.Select((s, i) => (s.Time, Soc.FromWhExact(path[i], input.BatteryCapacityWh), s.GridImportWh, s.GridExportWh, s.State.Mode));
     var index = result.Slots.Select((s, i) => (s.Time, i)).ToDictionary(x => x.Time, x => x.i);

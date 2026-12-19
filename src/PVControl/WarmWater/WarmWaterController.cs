@@ -89,7 +89,7 @@ public sealed class WarmWaterController
   bool Heating => IsOn(Config.HeatingActiveEntity);
 
   /// <summary>Heat pump power while it heats warm water — subtracted from the measured house load like a schedulable load's.</summary>
-  public int ActivePowerW => Heating && _power.GetAverage() > 100 ? _power.GetAverage() : 0;
+  public int ActivePowerW => Heating && _power.Average is > 100 and var w ? w : 0;
 
   /// <summary>The warm-water heating the house simulation should expect: the plan in Auto, else the automatic forecast.</summary>
   /// <param name="now">Current time.</param>

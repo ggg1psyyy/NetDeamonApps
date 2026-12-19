@@ -125,7 +125,7 @@ namespace NetDeamon.apps.PVControl.Optimizer
         var input = DpSteering.RunningInput(greedy.Input, running);
         var dp = await Task.Run(() => BatteryDpPlanner.Plan(input, options));
         LastPlan = dp;
-        Last = Report(greedy, dp, now, (int)sw.ElapsedMilliseconds, options);
+        Last = Report(greedy, dp, now, (int)sw.ElapsedMilliseconds, options, running);
         var quarter = TimeRange.Floor(now, TimeRange.SlotMinutes);
         if (quarter > _lastLoggedQuarter)
         {
@@ -143,13 +143,14 @@ namespace NetDeamon.apps.PVControl.Optimizer
     /// <param name="now">Current time.</param>
     /// <param name="runtimeMs">The DP's run time.</param>
     /// <param name="o">The cost model's options.</param>
-    public static DpShadowReport Report(SimulationResult greedy, DpPlan dp, DateTime now, int runtimeMs, DpOptions o)
+    /// <param name="running">The mode running now (the DP planned from it); null = the greedy plan's own.</param>
+    public static DpShadowReport Report(SimulationResult greedy, DpPlan dp, DateTime now, int runtimeMs, DpOptions o, InverterState? running = null)
     {
       var input = greedy.Input;
       var gMin = greedy.Slots.MinBy(s => s.SoC)!;
       var dMin = dp.Slots.MinBy(s => s.SocPct)!;
       return new DpShadowReport(now, runtimeMs, greedy.Slots[0].State.Mode, dp.Slots[0].Mode,
-        PlanEvaluation.Evaluate(greedy, o), dp.Cost,
+        PlanEvaluation.Evaluate(greedy, o, running), dp.Cost,
         Charges(input, greedy.Slots.Select(s => (s.Time, s.State.Mode == InverterModes.force_charge, s.GridImportWh))),
         Charges(input, dp.Slots.Select(s => (s.Time, s.Mode == InverterModes.force_charge, s.GridImportWh))),
         gMin.SoC, gMin.Time, dMin.SocPct, dMin.Time, greedy.Slots[0].SoC);
