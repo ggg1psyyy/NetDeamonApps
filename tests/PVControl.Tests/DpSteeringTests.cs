@@ -101,6 +101,28 @@ public class DpSteeringTests : TestBase
     Assert.False(stale);
   }
 
+  [Fact]
+  public void SoCTimeline_ThePlanThatSteers_PastQuartersFromTheHistory()
+  {
+    // Review 2026-12-18 (F8; the user: the DP has precedence): the predicted-SoC sensor showed the greedy plan's SoC
+    // next to the DP's charge. Now from the steering timeline — the DP's quarters while it steers. Where the plans come
+    // from (HouseEnergy.SteeringTimeline, the cycle) reads live HA: not unit tested.
+    var now = Day.AddHours(22).AddMinutes(5);
+    var steering = Timeline(Day.AddHours(22), InverterModes.grid_only, InverterModes.force_charge)
+      .Select((s, i) => s with { SoC = 30 + 10 * i }).ToList();
+    var actual = new Dictionary<DateTime, int> { [Day.AddHours(21).AddMinutes(45)] = 28 };
+    var previous = new Dictionary<DateTime, int> { [Day.AddHours(21).AddMinutes(30)] = 27, [Day.AddHours(22)] = 99 };
+    var soc = HouseEnergy.SoCTimeline(steering, actual, previous, now);
+    Assert.Equal((30, 40), (soc[Day.AddHours(22)], soc[Day.AddHours(22).AddMinutes(15)]));   // the plan's, not the old 99
+    Assert.Equal((28, 27), (soc[Day.AddHours(21).AddMinutes(45)], soc[Day.AddHours(21).AddMinutes(30)]));   // history, else the last prediction
+    Assert.Equal(0, soc[Day.AddHours(20)]);
+    // a DP plan from before midnight ends before the new tomorrow: the rest from the simulation, never 0 %
+    var simulation = Timeline(Day.AddHours(22), InverterModes.normal, InverterModes.normal, InverterModes.normal);
+    var covered = HouseEnergy.Covered(steering, simulation);
+    Assert.Equal([30, 40, 22], covered.Select(s => s.SoC));
+    Assert.Same(simulation, HouseEnergy.Covered([], simulation));
+  }
+
   static List<SimulationSlot> Timeline(DateTime from, params InverterModes[] modes) =>
     modes.Select((m, i) => new SimulationSlot(from.AddMinutes(15 * i), 22, new InverterState(m), 0, 0, 0, 0, 0, 0, 0)).ToList();
 

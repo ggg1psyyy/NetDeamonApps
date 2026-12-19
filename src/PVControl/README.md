@@ -303,7 +303,7 @@ the sensors have them.
 |---|---|
 | `sensor.pv_control_battery_remainingenergy` | Estimated remaining usable battery energy (Wh) |
 | `sensor.pv_control_battery_remainingtime` | Estimated minutes until the battery is full or depleted at the current rate |
-| `sensor.pv_control_info_predicted_soc` | Full 48-h SoC timeline (JSON attribute, used for Plotly chart) |
+| `sensor.pv_control_info_predicted_soc` | Full 48-h SoC timeline of the plan that steers (JSON attribute, used for Plotly chart) |
 | `sensor.pv_control_info_soc_snapshot` | Point-in-time SoC snapshot used for dashboard display |
 | `sensor.pv_control_info_max_soc_today` | Predicted peak SoC today (%) |
 | `sensor.pv_control_info_min_soc_today` | Predicted minimum SoC today (%) |
@@ -450,8 +450,10 @@ from the DP's own plan (`DpSteering.ReasonOf`): `LoadFromGrid` (held while the E
 minimum before it is filled again), `CheaperThanLater` (a charge cheaper than the grid it replaces later),
 `SavedForLater` (held for a dearer time), `FeedInFirst` (feedin_priority: PV surplus fed in instead of stored, the
 battery still covers the house).
-The greedy simulation keeps running for everything else (EV and warm-water planning, the sensors).
-`sensor.pv_control_info_predicted_soc` always shows the greedy plan, `sensor.pv_control_dp_shadow_predicted_soc` the DP.
+The greedy simulation keeps running for everything else (EV and warm-water planning, the other sensors).
+`sensor.pv_control_info_predicted_soc` (and the day's SoC extremes, the midnight snapshot) shows the plan that steers —
+the DP's while it does, the quarters after its plan from the simulation; `sensor.pv_control_dp_shadow_predicted_soc`
+always the DP.
 Both plans run with the battery's conversion losses (`InverterEfficiency` per direction: a charge stores × 0.95, a
 discharge draws ÷ 0.95): the greedy simulation's flows, its look-ahead and its charge sizing, and the DP — where a grid
 charge only pays if the later price beats the round trip, at a fixed price never beyond the minimums.

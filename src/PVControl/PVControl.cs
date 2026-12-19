@@ -1518,6 +1518,7 @@ namespace NetDeamon.apps.PVControl
       if (effective != _effectivePlanner)
         PVCC_Logger.LogInformation("Planner steering: {Planner}{Stale}", effective, dpStale ? " (DP plan stale)" : "");
       _house.DpSteering = dpTimeline;
+      _house.UpdateSoCPrediction(now);   // the SoC sensors from the plan that steers
       _steeredState = _house.SteeredState(now);
       // The loads are priced by the plan that steers (from the next cycle's planning on): the DP's while it does.
       _house.DpPricing = effective == Optimizer.Planner.dp ? PVCC_Config.DpShadow?.Options : null;
@@ -1754,8 +1755,8 @@ namespace NetDeamon.apps.PVControl
       if (curPredSoc.Key != default)
       {
         await PVCC_EntityManager.SetStateAsync(_info_PredictedSoCEntity.EntityId, curPredSoc.Value.ToString(CultureInfo.InvariantCulture));
-        // Build a slot lookup from the live simulation timeline for data_actual
-        var simSlotLookup = _house.SimulationTimeline.ToDictionary(s => s.Time);
+        // Build a slot lookup from the plan that steers (the DP's while it does) for data_actual
+        var simSlotLookup = _house.PlanTimeline.ToDictionary(s => s.Time);
         var attr_pred_soc = new
         {
           current_entry_time = curPredSoc.Key.ToISO8601(),

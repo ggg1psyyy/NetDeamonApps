@@ -17,7 +17,7 @@ public class DailySnapshots
   private readonly Prediction _pvPrediction;
   private readonly Prediction _loadPrediction;
   private readonly Prediction _batterySoCPrediction;
-  private readonly Func<SimulationResult> _getSimulationResult;
+  private readonly Func<IReadOnlyList<SimulationSlot>> _getPlan;
 
   private Dictionary<DateTime, int> _dailySoCPrediction = [];
   private Dictionary<DateTime, string> _dailyModePrediction = [];
@@ -31,17 +31,17 @@ public class DailySnapshots
   /// <param name="pvPrediction">PV forecast.</param>
   /// <param name="loadPrediction">Load forecast.</param>
   /// <param name="batterySoCPrediction">Simulated SoC.</param>
-  /// <param name="getSimulationResult">Current simulation result (inverter modes).</param>
+  /// <param name="getPlan">The plan that steers (inverter modes; the DP's while it does).</param>
   public DailySnapshots(
     Prediction pvPrediction,
     Prediction loadPrediction,
     Prediction batterySoCPrediction,
-    Func<SimulationResult> getSimulationResult)
+    Func<IReadOnlyList<SimulationSlot>> getPlan)
   {
     _pvPrediction = pvPrediction;
     _loadPrediction = loadPrediction;
     _batterySoCPrediction = batterySoCPrediction;
-    _getSimulationResult = getSimulationResult;
+    _getPlan = getPlan;
   }
 
   /// <summary>Takes a new snapshot at 00:01, when empty or older than 24 h.</summary>
@@ -59,7 +59,7 @@ public class DailySnapshots
       // so _batterySoCPrediction and the simulation result already reflect the latest simulation.
       _dailySoCPrediction = new Dictionary<DateTime, int>(_batterySoCPrediction.TodayAndTomorrow);
       // Also snapshot the inverter mode per slot so the snapshot data set is self-contained.
-      _dailyModePrediction = _getSimulationResult().Slots.ToDictionary(s => s.Time, s => s.State.Mode.ToString());
+      _dailyModePrediction = _getPlan().ToDictionary(s => s.Time, s => s.State.Mode.ToString());
       LastSnapshotUpdate = now;
     }
   }

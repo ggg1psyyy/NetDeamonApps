@@ -2129,5 +2129,9 @@ a substitute for their mode forgot.
     (`PlanEvaluation.Evaluate(result, o, running)`).
 - **No recovery preview (2026-12-19).** Optimal and Priority, waiting for the battery, planned an "expected start" from
   the slot the base plan recovered in (on a day without relevant PV its end ran from a field a local had hidden). The
-  EV is PriorityPlus: its own tier always set the last result — in 41 000 status rows over 10 days no "expected start"
-  was shown. Removed (the user); the tiers say what they wait for.
+  EV is PriorityPlus: in 41 000 status rows over 10 days no "expected start" was shown. Removed (the user); the tiers say what they wait for.
+- **The SoC sensors follow the plan that steers (2026-12-19).** `sensor.pv_control_info_predicted_soc`, the day's SoC
+  extremes and the midnight snapshot came from the greedy simulation while the DP steered: the chart's SoC and modes
+  were the greedy plan's next to the DP's charge (the review's F8). The DP has precedence (the user): they come from
+  `HouseEnergy.PlanTimeline` (`UpdateSoCPrediction`, again once the cycle has chosen the plan; the quarters after the
+  DP's last one — a plan from before midnight — from the simulation, else 0 %); the greedy plan only where it steers.

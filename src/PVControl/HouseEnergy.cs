@@ -107,7 +107,7 @@ namespace NetDeamon.apps.PVControl
       Prediction_BatterySoC = new BatterySoCPrediction();
       Battery.SoCPrediction = Prediction_BatterySoC;
 
-      Snapshots = new DailySnapshots(Prediction_PV, Prediction_Load, Prediction_BatterySoC, () => _simulationResult!);
+      Snapshots = new DailySnapshots(Prediction_PV, Prediction_Load, Prediction_BatterySoC, () => PlanTimeline);
 
       // Subscribe to every candidate price entity (not just the one currently resolved as
       // "active") so failover to/from a fallback provider is picked up live instead of only
@@ -585,23 +585,50 @@ namespace NetDeamon.apps.PVControl
       // the previous slot's mode of the next cycle's simulation.
       _simulationResult = baseResult;
       _planMode = _simulationResult.Slots[0].State;
+      UpdateSoCPrediction(now);
+    }
 
-      // Build the two-day SoC dict for Prediction_BatterySoC:
-      //   - simulation covers now→end-of-tomorrow (filled below from _simulationResult)
-      //   - past slots of today (midnight→now) use actual SoC history from HA (seeded on
-      //     startup), falling back to previously predicted values for slots after startup.
+    /// <summary>
+    /// The SoC prediction (sensor.pv_control_info_predicted_soc, the day's extremes, the midnight snapshot) from the plan
+    /// that steers (<see cref="PlanTimeline"/>): the DP's while it does — the sensors showed the greedy plan's SoC
+    /// next to the DP's charge (review 2026-12-18; the user: the DP has precedence). Called after each simulation and
+    /// again once the cycle has chosen the steering plan.
+    /// </summary>
+    /// <param name="now">Current time.</param>
+    public void UpdateSoCPrediction(DateTime now) =>
+      Prediction_BatterySoC.UpdateData(SoCTimeline(PlanTimeline, _actualSoCHistory, Prediction_BatterySoC.TodayAndTomorrow, now), now);
+
+    /// <summary>The plan that steers to the end of tomorrow: <see cref="SteeringTimeline"/>, the quarters after its last one
+    /// from the simulation (a DP plan made before midnight has no slots for the new tomorrow — 0 % there in the sensors
+    /// and the 00:01 snapshot otherwise).</summary>
+    public IReadOnlyList<SimulationSlot> PlanTimeline => Covered(SteeringTimeline, SimulationTimeline);
+
+    /// <summary>A plan's slots, then the fallback's slots after the plan's last one.</summary>
+    /// <param name="plan">The plan's slots.</param>
+    /// <param name="fallback">The slots to fill the rest from.</param>
+    public static IReadOnlyList<SimulationSlot> Covered(IReadOnlyList<SimulationSlot> plan, IReadOnlyList<SimulationSlot> fallback) =>
+      plan.Count == 0 ? fallback : [.. plan, .. fallback.Where(s => s.Time > plan[^1].Time)];
+
+    /// <summary>
+    /// Today's and tomorrow's SoC per quarter: the plan's slots from now on; the quarters before now from the actual
+    /// history (seeded at the start), else what was predicted for them.
+    /// </summary>
+    /// <param name="plan">The plan's slots (now → end of tomorrow).</param>
+    /// <param name="actual">The actual SoC history, by quarter.</param>
+    /// <param name="previous">The last prediction, by quarter.</param>
+    /// <param name="now">Current time.</param>
+    public static Dictionary<DateTime, int> SoCTimeline(IReadOnlyList<SimulationSlot> plan, IReadOnlyDictionary<DateTime, int> actual,
+      IReadOnlyDictionary<DateTime, int> previous, DateTime now)
+    {
       var fullSoC = new Dictionary<DateTime, int>();
       fullSoC.ClearAndCreateEmptyPredictionData(now); // fills today 00:00 → tomorrow 23:45 with 0s
-
       var startSlot = now.FloorToQuarterHour();
-      foreach (var slot in _simulationResult.Slots)
+      foreach (var slot in plan)
         if (fullSoC.ContainsKey(slot.Time))
           fullSoC[slot.Time] = slot.SoC;
-
       foreach (var t in fullSoC.Keys.Where(k => k < startSlot).ToList())
-        fullSoC[t] = _actualSoCHistory.GetValueOrDefault(t, Prediction_BatterySoC.TodayAndTomorrow.GetValueOrDefault(t, 0));
-
-      Prediction_BatterySoC.UpdateData(fullSoC, now);
+        fullSoC[t] = actual.GetValueOrDefault(t, previous.GetValueOrDefault(t, 0));
+      return fullSoC;
     }
 
     /// <summary>The input the schedulable loads (EV) are planned on: the plan's own, or under the fixed tariff the same
