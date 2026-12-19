@@ -2106,8 +2106,11 @@ a substitute for their mode forgot.
   quarter's mode, reason and path unchanged on all; five plans charge in the same quarters with the energy spread
   differently (2026-11-02 12:15 also moves tomorrow 22:00's hold within the same price: two more mode changes 27 h ahead,
   same cost), one charges tomorrow two quarters longer on VPP (2026-11-07 09:45); the steered paths per block (VPP/bulk)
-  otherwise identical. Not done: starting from the reading + 0.5 % (the live
-  rules compare the whole-% reading — a question for the user).
+  otherwise identical. Starting from the reading + 0.5 % was tried and dropped (the
+  user, 2026-12-19): the running quarter stayed the same on all 26 snapshots, but 9 of the enforced-minimum cases in
+  `FixedTariffRulesTests` moved (top-ups at 25 %, a running top-up's run-on) and 2026-12-18 10:45 got worse (a running
+  charge at 26 % went on to 30 % at one flat price); the mode's whole-% steps stayed — likely from the rules' whole-%
+  thresholds (drift band, stop rule, the 1-% rules), not isolated.
 - **Review rerun (2026-12-18).** The four reviews again on the result; what they found in today's work:
   - *An average with no reading yet* was int.MinValue (`RunningIntAverage`); the callers' `?? 0` didn't catch it — a
     load's power sensor unavailable at the start made the import cap's extra loads −2.1 GW. Now `Average` is null
