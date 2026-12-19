@@ -132,7 +132,7 @@ namespace NetDeamon.apps.PVControl.Managers
     public ChargePowerLearner PowerLearner { get; } = new();
 
     /// <summary>
-    /// Effective power draw in W: running average of actual power if above MinActivePowerW,
+    /// Effective power draw in W: the latest actual power reading if above MinActivePowerW,
     /// otherwise the learned typical power.
     /// </summary>
     public int EffectivePowerW
@@ -141,7 +141,8 @@ namespace NetDeamon.apps.PVControl.Managers
       {
         if (PowerAverage is not null)
         {
-          if (PowerAverage.Average is { } avg && avg > Config.MinActivePowerW) return avg;
+          // its latest reading: the time-weighted average ramps for 2 minutes after a start
+          if (PowerAverage.Latest is { } w && w > Config.MinActivePowerW) return w;
         }
         return LearnedPowerW;
       }

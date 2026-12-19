@@ -21,11 +21,14 @@ public class BatteryState
   /// <summary>Set after construction once Prediction_BatterySoC is available.</summary>
   public Prediction? SoCPrediction { get; set; }
 
+  /// <summary>The window of the battery power average (<see cref="CurrentAverageBatteryChargeDischargePower"/>).</summary>
+  public static readonly TimeSpan PowerAverageWindow = TimeSpan.FromMinutes(1);
+
   /// <summary>Starts the 1-min battery power average from the current reading.</summary>
   /// <exception cref="NullReferenceException">The battery power entity is not configured.</exception>
   public BatteryState()
   {
-    _battChargeAverage = new RunningIntAverage(TimeSpan.FromMinutes(1));
+    _battChargeAverage = new RunningIntAverage(PowerAverageWindow);
     if (PVCC_Config.CurrentBatteryPowerEntity is null)
       throw new NullReferenceException("BatteryPowerEntity not available");
     if (PVCC_Config.CurrentBatteryPowerEntity.TryGetStateValue(out int bat))

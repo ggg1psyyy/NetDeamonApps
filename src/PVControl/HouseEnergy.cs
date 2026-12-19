@@ -235,9 +235,13 @@ namespace NetDeamon.apps.PVControl
     private float PricePerKwh(SourceShares shares) => shares.Cost(Prices.PriceListImport.GetPriceOrMean(DateTime.Now),
       SimulationInput.DeliveredPrice(Costs.BatteryAvgCostPerKwh, SimulationInput.RoundTrip(Battery.InverterEfficiency)));
 
-    private int ActiveSchedulableLoadPowerW() => ActiveLoadW(
-      SchedulableLoads.Where(l => l.PowerAverage != null).Select(l => (l.PowerAverage!.GetAverage(), l.Config.MinActivePowerW)),
-      WarmWater?.ActivePowerW ?? 0);
+    /// <param name="latest">The loads' latest readings (taken out of a house reading of the same moment) instead of their
+    /// averages (put back next to the averages). Since the averages are time-weighted an EV that starts ramps into its
+    /// 2-minute average — taken out of the instant house reading, the base load read up to its power too high.</param>
+    private int ActiveSchedulableLoadPowerW(bool latest = false) => ActiveLoadW(
+      SchedulableLoads.Where(l => l.PowerAverage != null)
+        .Select(l => (latest ? l.PowerAverage!.Latest ?? 0 : l.PowerAverage!.GetAverage(), l.Config.MinActivePowerW)),
+      WarmWater?.ActivePower(latest) ?? 0);
 
     /// <summary>
     /// The power of the loads the house load's average leaves out (it's the house without them): the schedulable loads
@@ -330,7 +334,7 @@ namespace NetDeamon.apps.PVControl
         // Only subtract loads with a confirmed active ActualPowerEntity reading (above
         // MinActivePowerW) — this correctly handles cases where ChargeNow=true but the
         // load isn't actually drawing (e.g. EV not connected).
-        _loadRunningAverage.AddValue(load - ActiveSchedulableLoadPowerW());
+        _loadRunningAverage.AddValue(load - ActiveSchedulableLoadPowerW(latest: true));
         _houseLoadAverage.AddValue(load);
       }
       if (entity.EntityId == PVCC_Config.CurrentPVPowerEntity?.EntityId && PVCC_Config.CurrentPVPowerEntity.TryGetStateValue(out int pv))

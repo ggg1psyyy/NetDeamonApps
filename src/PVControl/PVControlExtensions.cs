@@ -64,8 +64,11 @@ namespace NetDeamon.apps
   }
 
   /// <summary>
-  /// Average of the values of a time window. Values also expire on read; the latest one is always
-  /// kept (sensors that report only on change still have their current state).
+  /// Time-weighted average of a value over a time window: each value holds until the next one, the one in force at the
+  /// window's start counts from there, the latest until now (sensors that report only on change still have their current
+  /// state). It averaged the samples: the inputs mix state events with a value added every cycle, so the event rate
+  /// weighted the mean — a battery that reported 50 changes while ramping counted them 50 times against a minute of a
+  /// steady value (review 2026-12-18, the user).
   /// </summary>
   /// <param name="window">Window length.</param>
   /// <param name="utcNow">Clock (UTC); null = system clock. For tests.</param>
@@ -80,14 +83,15 @@ namespace NetDeamon.apps
     public void AddValue(int value)
     {
       _Values.Enqueue((_utcNow(), value));
+      Latest = value;
       Prune();
     }
 
-    /// <summary>Drops values older than the window, keeping at least the latest one.</summary>
+    /// <summary>Drops the values that ended before the window: the one in force at its start stays (and the latest).</summary>
     private void Prune()
     {
-      DateTime now = _utcNow();
-      while (_Values.Count > 1 && now - _Values.Peek().timestamp > _Window)
+      DateTime start = _utcNow() - _Window;
+      while (_Values.Count > 1 && _Values.ElementAt(1).timestamp <= start)
         _Values.Dequeue();
     }
     /// <summary>Number of values in the window.</summary>
@@ -106,9 +110,15 @@ namespace NetDeamon.apps
       {
         if (_Values.Count == 0) return null;
         Prune();
-        return (int)Math.Round(_Values.Average(v => v.value), 0);
+        DateTime now = _utcNow();
+        var changes = _Values.Select(v => (v.timestamp, (double?)v.value)).ToList();
+        // no time passed yet (one value, added just now): that value
+        return StepFunction.TimeWeightedAverage(changes, now - _Window, now) is { } mean ? (int)Math.Round(mean, 0) : Latest;
       }
     }
+
+    /// <summary>The latest value (the sensor's current state); null without any value yet.</summary>
+    public int? Latest { get; private set; }
 
     /// <summary>Average of the values in the window, 0 W without any value yet (<see cref="Average"/> to tell).</summary>
     public int GetAverage() => Average ?? 0;

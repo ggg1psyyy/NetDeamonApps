@@ -1036,9 +1036,14 @@ namespace NetDeamon.apps.PVControl
     private PlannedCharge? PlannedGridCharge(DateTime now) =>
       InverterCommand.NextCharge(_house.SteeringTimeline, now, _house.Battery.BatteryCapacity);
 
+    /// <summary>How long the inverter may take to apply a command before the battery power average counts for the VPP
+    /// curve: the average is time-weighted — the power before the command held over its first seconds (≈ 8 s of 60 read
+    /// 13 % under a 7-kW command, over <see cref="Managers.VppChargeCurve.UnderCommandW"/>: a low limit at every start).</summary>
+    static readonly TimeSpan VppLearnApplyTime = TimeSpan.FromSeconds(30);
+
     /// <summary>
     /// Learns the VPP charge curve (<see cref="Managers.VppChargeCurve"/>) from a remote-controlled grid
-    /// charge: not bulk, in sync, ramped up (a minute after the command). The measured battery power clearly under
+    /// charge: not bulk, in sync, ramped up (the battery average's window plus the apply time after the command). The measured battery power clearly under
     /// an unthrottled command is the inverter's limit; one that reaches its command (throttled or not) says the
     /// limit is at least that (<see cref="Managers.VppChargeCurve.ObserveAtLeast"/>). Published as
     /// sensor.pv_control_vpp_charge_limit once a minute (the buckets persist there).
@@ -1048,7 +1053,7 @@ namespace NetDeamon.apps.PVControl
     {
       int soc = _house.Battery.BatterySoc;
       if (_inverterCommand is { Mode: InverterModes.force_charge or InverterModes.force_charge_grid_only, Bulk: false, ShaveW: 0 } c
-          && InverterInSync && now - _inverterCommandIssued >= TimeSpan.FromMinutes(1) && soc is > 5 and < 97)
+          && InverterInSync && now - _inverterCommandIssued >= BatteryState.PowerAverageWindow + VppLearnApplyTime && soc is > 5 and < 97)
         _house.VppCurve.Learn(soc, _house.Battery.CurrentAverageBatteryChargeDischargePower, c.BatteryPowerW, _chargeThrottled);
       if (_vppCurveEntity is null || now - _vppCurvePublished < TimeSpan.FromMinutes(1)) return;
       _vppCurvePublished = now;
@@ -1286,7 +1291,7 @@ namespace NetDeamon.apps.PVControl
             GridImportW: Math.Max(0, -gridW!.Value),
             HouseLoadW: houseW!.Value,
             PvW: pvW!.Value,
-            ExtraLoadsW: _house.SchedulableLoads.Sum(l => l.PowerAverage?.GetAverage() ?? 0),
+            ExtraLoadsW: _house.SchedulableLoads.Sum(l => l.PowerAverage?.Latest ?? 0),   // now, as the house reading it's taken out of
             ExtraLoadsOn: running.Count > 0,
             ExtraLoadsNominalW: running.Sum(l => l.LearnedPowerW),
             ExtraLoadsStartingW: running.Where(l => ImportCap.ImportCapGuard.IsStartingUp(now, l.SwitchedOnAt, l.IsDrawingPower))

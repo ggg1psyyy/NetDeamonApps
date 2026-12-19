@@ -2135,3 +2135,15 @@ a substitute for their mode forgot.
   were the greedy plan's next to the DP's charge (the review's F8). The DP has precedence (the user): they come from
   `HouseEnergy.PlanTimeline` (`UpdateSoCPrediction`, again once the cycle has chosen the plan; the quarters after the
   DP's last one — a plan from before midnight — from the simulation, else 0 %); the greedy plan only where it steers.
+- **The running averages are time-weighted (2026-12-19).** `RunningIntAverage` averaged its samples, and its inputs mix
+  state events with a value added every cycle (a sensor that doesn't report while steady): the event rate weighted the
+  mean — 20 quick reports of 3 kW in the last 10 s of a minute at 100 W read 2.9 kW instead of 0.6 kW. That feeds the
+  floor hold's deficit, the import cap's extra loads, the VPP curve's learning and the load-deviation replan. Now each
+  value holds until the next, the one in force at the window's start counts from there (`StepFunction.TimeWeightedAverage`,
+  the DataLogger's mean).
+  The base house load takes the loads' latest readings out of the house reading of the same moment (their averages
+  ramp: an EV starting reached its 2-minute average only after 2 minutes, the base load read up to its power too high);
+  the floor hold's deficit puts back their averages next to the averages. The same pairing elsewhere: the import cap's
+  extra loads (`ExtraLoadsW`, taken out of the live house reading) and a load's `EffectivePowerW` use the latest reading;
+  the VPP curve learns only after the battery average's window plus 30 s for the inverter to apply the command (the
+  power before it held over the first seconds: ≈ 13 % under a 7-kW command, a low limit at every start).

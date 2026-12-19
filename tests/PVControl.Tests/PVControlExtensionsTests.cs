@@ -220,6 +220,31 @@ public class PVControlExtensionsTests
   }
 
   [Fact]
+  public void RunningIntAverage_TimeWeighted_NotBySamples()
+  {
+    // Review 2026-12-18 (F7, the user): 100 W for 50 s, then 20 quick reports of 3000 W in the last 10 s. By samples:
+    // (100 + 20 × 3000) / 21 ≈ 2862 W; by time over the minute: (100 × 50 + 3000 × 10) / 60 ≈ 583 W.
+    var t = new DateTime(2026, 12, 19, 12, 0, 0, DateTimeKind.Utc);
+    var avg = new RunningIntAverage(TimeSpan.FromMinutes(1), () => t);
+    avg.AddValue(100);
+    t = t.AddSeconds(50);
+    for (int i = 0; i < 20; i++) { avg.AddValue(3000); t = t.AddSeconds(0.5); }
+    Assert.Equal(583, avg.GetAverage());
+    // the value in force at the window's start counts from there: 30 s later the 100 W has left the window
+    t = t.AddSeconds(50);
+    Assert.Equal(3000, avg.GetAverage());
+    // one value added just now, no time passed: that value
+    var fresh = new RunningIntAverage(TimeSpan.FromMinutes(1), () => t);
+    Assert.Null(fresh.Latest);
+    fresh.AddValue(700);
+    Assert.Equal((700, 700), (fresh.GetAverage(), fresh.Latest));
+    // what a house reading of the moment loses: the load's latest reading (HouseEnergy, taken out of the instant
+    // house load) — its time-weighted average is still ramping (583 above, the latest 3000). The call sites (the state
+    // handler, the import cap's ExtraLoadsW, EffectivePowerW, the VPP learning's wait) read live HA: not unit tested.
+    Assert.Equal(3000, avg.Latest);
+  }
+
+  [Fact]
   public void RunningIntAverage_LatestValueStaysWhenAllExpired()
   {
     var t = new DateTime(2026, 10, 22, 12, 0, 0, DateTimeKind.Utc);
