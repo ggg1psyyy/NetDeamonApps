@@ -512,9 +512,7 @@ namespace NetDeamon.apps.PVControl
         FixedImportPeriods = importPlan.Fixed,
         PublishedPricesUntil = Prices.PriceListImport.End,
         LoadPredictionWh = Prediction_Load.TodayAndTomorrow,
-        PVPredictionWh = _pvRunningAverage.Average is { } pvAvgW
-          ? NetEnergyPrediction.WithRunningAvgCorrection(Prediction_PV.TodayAndTomorrow, pvAvgW, ActualPVEnergyTodayWh(), now)
-          : Prediction_PV.TodayAndTomorrow,
+        PVPredictionWh = PvPredictionWh(now),
         ExtraLoads = extraLoads ?? [],
         EnableCheapForceCharge = EnableCheapForceCharge,
         OpportunisticDischarge = OpportunisticDischarge,
@@ -591,6 +589,22 @@ namespace NetDeamon.apps.PVControl
       _planMode = _simulationResult.Slots[0].State;
       UpdateSoCPrediction(now);
     }
+
+    /// <summary>The PV forecast corrected with the live data (<see cref="NetEnergyPrediction.WithRunningAvgCorrection(Dictionary{DateTime, int}, int, int, DateTime, bool)"/>);
+    /// the raw forecast without a live average yet.</summary>
+    /// <param name="now">The plan's time.</param>
+    /// <param name="nearTerm">False: the day ratio only (a short cloud doesn't count).</param>
+    public Dictionary<DateTime, int> PvPredictionWh(DateTime now, bool nearTerm = true) =>
+      _pvRunningAverage.Average is { } pvAvgW
+        ? NetEnergyPrediction.WithRunningAvgCorrection(Prediction_PV.TodayAndTomorrow, pvAvgW, ActualPVEnergyTodayWh(), now, nearTerm)
+        : Prediction_PV.TodayAndTomorrow;
+
+    /// <summary>Optimal's condition for a session: the battery still reaches 100 % today, the dark window keeps the
+    /// preferred minimum, and the load needs no grid the plan without it doesn't.</summary>
+    /// <param name="sim">The plan with the session.</param>
+    /// <param name="without">The same plan without it.</param>
+    public static bool OptimalHolds(SimulationResult sim, SimulationResult without) =>
+      sim.WillReachMaxSocToday && sim.IsOvernightMinSocOk() && !sim.HasNewGridVs(without);
 
     /// <summary>
     /// The SoC prediction (sensor.pv_control_info_predicted_soc, the day's extremes, the midnight snapshot) from the plan
@@ -916,8 +930,6 @@ namespace NetDeamon.apps.PVControl
       // (WillReachMaxSocToday, IsOvernightMinSocOk, HasNewGridVs, IsGridCheapVs) directly.
       SimulationResult RunSimFrom(DateTime start, DateTime end) => baseInput.SimulateWith(session.Between(start, end));
 
-      SimulationResult RunSim(DateTime end) => RunSimFrom(currentSlot, end);
-
       // True when a session from `start` to `end` is long enough to avoid the min-window
       // oscillation guard — either the load's natural duration is already shorter than
       // MinWindowMinutes (it ends cleanly via "target reached" next cycle, so a marginal window
@@ -934,9 +946,10 @@ namespace NetDeamon.apps.PVControl
       // Predicate must be monotone: shorter session → easier to satisfy.
       // Returns null if no 15-min session satisfies it, or if the found window is shorter
       // than MinWindowMinutes (prevents oscillation from marginal windows).
-      DateTime? FindMax(DateTime maxEnd, Func<SimulationResult, bool> predicate)
+      DateTime? FindMax(DateTime maxEnd, Func<SimulationResult, bool> predicate, SimulationInput? on = null)
       {
-        var end = SessionPlanner.FindMaxSessionEnd(currentSlot, maxEnd, RunSim, predicate);
+        var input = on ?? baseInput;
+        var end = SessionPlanner.FindMaxSessionEnd(currentSlot, maxEnd, e => input.SimulateWith(session.Between(currentSlot, e)), predicate);
         return end is not null && MeetsMinWindow(currentSlot, end.Value) ? end : null;
       }
 
@@ -1043,8 +1056,12 @@ namespace NetDeamon.apps.PVControl
 
         if (TryMinWindowLatch()) return;
 
-        var mainEnd = FindMax(tomorrowMax, sim =>
-          sim.WillReachMaxSocToday && sim.IsOvernightMinSocOk() && !sim.HasNewGridVs(baseResult));
+        // A running session is judged on the forecast without the short-term live correction (the day ratio stays):
+        // a cloud is bridged by the battery and never ends it — the user, 2026-12-19; constructed summer noon at 30 %:
+        // a 15-min cloud ended the session at the next quarter instead of 16:15 (OptimalCloudTests). A start keeps it.
+        var optInput = wasActive ? baseInput.WithPvPrediction(_house.PvPredictionWh(now, nearTerm: false)) : baseInput;
+        var optBase = wasActive ? EnergySimulator.Simulate(optInput) : baseResult;
+        var mainEnd = FindMax(tomorrowMax, sim => OptimalHolds(sim, optBase), optInput);
         if (mainEnd is not null)
         {
           SetResult([session.Between(currentSlot, mainEnd.Value)],

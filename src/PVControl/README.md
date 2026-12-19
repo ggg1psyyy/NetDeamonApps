@@ -352,7 +352,7 @@ grid, the overnight minimum, the price limit, the import cap) and the follow-up 
 |---|---|
 | `Off` | Never runs |
 | `Emergency` | Always runs now, no simulation |
-| `Optimal` (10) | Only on PV surplus: the house battery must still reach ~100 % today, hold its overnight minimum, and no grid is needed |
+| `Optimal` (10) | Only on PV surplus: the house battery must still reach ~100 % today, hold its overnight minimum, and no grid is needed. A running session is judged on the forecast without the short-term live PV correction (today's actual/forecast ratio stays): a cloud is bridged by the battery, a duller day still shortens the session |
 | `Priority` (20) | May draw the house battery down to its minimum, but never causes grid use. Evening/night sessions start as late as possible before sunrise; a running session stops at dusk |
 | `PriorityPlus` (30) | Like Priority, plus grid use when it's cheap (day or night) |
 

@@ -87,9 +87,11 @@ namespace NetDeamon.apps.PVControl.Predictions
     /// <param name="shortAvgW">Live PV average of the last 15 min, W.</param>
     /// <param name="actualPVEnergyWh">PV energy today so far, Wh.</param>
     /// <param name="now">Current time; the correction starts with the running slot.</param>
+    /// <param name="nearTerm">False: the day ratio only, without the next 4 slots from the live average — a short cloud
+    /// doesn't count (Optimal's check of a running session: the battery bridges it, the user 2026-12-19).</param>
     /// <returns>A corrected copy, Wh.</returns>
     public static Dictionary<DateTime, int> WithRunningAvgCorrection(
-      Dictionary<DateTime, int> raw, int shortAvgW, int actualPVEnergyWh, DateTime now)
+      Dictionary<DateTime, int> raw, int shortAvgW, int actualPVEnergyWh, DateTime now, bool nearTerm = true)
     {
       var result     = new Dictionary<DateTime, int>(raw);
       var today      = now.Date;
@@ -131,6 +133,7 @@ namespace NetDeamon.apps.PVControl.Predictions
         if (key >= endOfToday) break;
         result[key] = (int)(result[key] * effectiveRatio);
       }
+      if (!nearTerm) return result;
 
       // Near term (the first 4 slots, ramping to the day-scaled values): the live 15-min average
       // as a ratio to what the forecast expected in those same 15 min, applied to each slot's

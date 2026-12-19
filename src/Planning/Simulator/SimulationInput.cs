@@ -467,6 +467,12 @@ public class SimulationInput
   /// <summary>Copy with other extra loads.</summary>
   /// <param name="loads">Replaces <see cref="ExtraLoads"/>.</param>
   /// <returns>The copy.</returns>
+  /// <summary>Copy with another PV forecast (Optimal judges a running session on the forecast without the short-term
+  /// live correction — HouseEnergy.PvPredictionWh).</summary>
+  /// <param name="pv">PV forecast by slot start, Wh.</param>
+  public SimulationInput WithPvPrediction(Dictionary<DateTime, int> pv) =>
+    Copy(ExtraLoads, ImportPrices, ExportPrices, PublishedPricesUntil, pv: pv);
+
   public SimulationInput WithExtraLoads(List<ExtraLoad> loads) => Copy(loads, ImportPrices, ExportPrices, PublishedPricesUntil);
 
   /// <summary>Copy with another mode running now (the DP plans from the mode it steers, not the greedy plan's).</summary>
@@ -501,9 +507,10 @@ public class SimulationInput
   /// <param name="mode">Replaces <see cref="CurrentMode"/>; null keeps it.</param>
   /// <param name="fixedPeriods">Replaces <see cref="FixedImportPeriods"/>; null keeps it.</param>
   /// <param name="paid">Replaces <see cref="PaidImportPrices"/>; null keeps it.</param>
+  /// <param name="pv">Replaces <see cref="PVPredictionWh"/>; null keeps it.</param>
   private SimulationInput Copy(List<ExtraLoad> loads, PriceList import, PriceList export, DateTime? publishedUntil, bool? losses = null,
     Dictionary<DateTime, int>? load = null, InverterState? mode = null, IReadOnlyList<FixedImportPeriod>? fixedPeriods = null,
-    PriceList? paid = null) => new()
+    PriceList? paid = null, Dictionary<DateTime, int>? pv = null) => new()
   {
     FixedImportPeriods = fixedPeriods ?? FixedImportPeriods,
     PaidImportPrices = paid ?? PaidImportPrices,
@@ -520,7 +527,7 @@ public class SimulationInput
     ExportPrices = export,
     PublishedPricesUntil = publishedUntil,
     LoadPredictionWh = load ?? LoadPredictionWh,
-    PVPredictionWh = PVPredictionWh,
+    PVPredictionWh = pv ?? PVPredictionWh,
     ExtraLoads = loads,
     EnableCheapForceCharge = EnableCheapForceCharge,
     OpportunisticDischarge = OpportunisticDischarge,

@@ -2156,3 +2156,14 @@ a substitute for their mode forgot.
   lock (`_schedLock`) and trigger their cycle after the release. The DP's plan and its report are published as one
   reference (`DpShadow.Latest`; the cycle paired a new plan with the old run's time between the two assignments); the
   running averages lock their queue (state events add while the cycle reads).
+- **A cloud never ends a running Optimal session (2026-12-19).** The battery is there to bridge short clouds (the
+  user). Optimal's check (100 % today, overnight minimum, no new grid) ran on the PV forecast with the live correction,
+  whose short-term part scales the next hour by the last 15 minutes' PV: on a constructed summer noon (5-kW peak, EV
+  3.7 kW, `OptimalCloudTests`) a 15-minute cloud at 30 % SoC ended the session at the next quarter (16:45 without
+  it); at 50–90 % clouds of 5–15 minutes cut it by 0 min–2 h 15. Run separately, the short-term part caused the drop
+  (12:15), the day ratio alone (actual/forecast so far) cost 15–30 minutes. A running session is now judged without
+  the short-term part (`WithRunningAvgCorrection(…, nearTerm: false)`): the cloud case runs to 16:15. A start keeps
+  the full correction — nothing starts under a cloud. Applies to any running session in Optimal's ruleset (the EV's
+  PriorityPlus runs it first); in winter nothing changes (100 % today isn't reached). The price: a cloud that stays
+  is bridged longer — stepped quarter by quarter (EV 3.7 kW draining ~33 %/h), the session ended at 20–25 % SoC with
+  the short-term part and at 13–20 % without (12:35…14:20, by the slow day ratio or the stop floor of 15 %); the day ratio moves slowly.
