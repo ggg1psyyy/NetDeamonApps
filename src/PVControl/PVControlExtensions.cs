@@ -77,14 +77,20 @@ namespace NetDeamon.apps
     private Queue<(DateTime timestamp, int value)> _Values = [];
     private TimeSpan _Window = window;
     private readonly Func<DateTime> _utcNow = utcNow ?? (() => DateTime.UtcNow);
+    // State events add values while the cycle reads the average (another thread): the queue is never enumerated while
+    // it changes (review 2026-12-18).
+    private readonly Lock _lock = new();
 
     /// <summary>Adds a value with the current time.</summary>
     /// <param name="value">Value to add.</param>
     public void AddValue(int value)
     {
-      _Values.Enqueue((_utcNow(), value));
-      Latest = value;
-      Prune();
+      lock (_lock)
+      {
+        _Values.Enqueue((_utcNow(), value));
+        _latest = value;
+        Prune();
+      }
     }
 
     /// <summary>Drops the values that ended before the window: the one in force at its start stays (and the latest).</summary>
@@ -97,7 +103,7 @@ namespace NetDeamon.apps
     /// <summary>Number of values in the window.</summary>
     public int Count
     {
-      get { return _Values.Count; }
+      get { lock (_lock) return _Values.Count; }
     }
     /// <summary>
     /// Average of the values in the window; null without any value yet (a sensor unavailable since the start). It was
@@ -108,24 +114,30 @@ namespace NetDeamon.apps
     {
       get
       {
-        if (_Values.Count == 0) return null;
-        Prune();
+        List<(DateTime, double?)> changes;
+        lock (_lock)
+        {
+          if (_Values.Count == 0) return null;
+          Prune();
+          changes = _Values.Select(v => (v.timestamp, (double?)v.value)).ToList();
+        }
         DateTime now = _utcNow();
-        var changes = _Values.Select(v => (v.timestamp, (double?)v.value)).ToList();
         // no time passed yet (one value, added just now): that value
-        return StepFunction.TimeWeightedAverage(changes, now - _Window, now) is { } mean ? (int)Math.Round(mean, 0) : Latest;
+        return StepFunction.TimeWeightedAverage(changes, now - _Window, now) is { } mean ? (int)Math.Round(mean, 0) : changes[^1].Item2 is { } v ? (int)v : null;
       }
     }
 
+    private int? _latest;
+
     /// <summary>The latest value (the sensor's current state); null without any value yet.</summary>
-    public int? Latest { get; private set; }
+    public int? Latest { get { lock (_lock) return _latest; } }
 
     /// <summary>Average of the values in the window, 0 W without any value yet (<see cref="Average"/> to tell).</summary>
     public int GetAverage() => Average ?? 0;
     /// <summary>Drops all values and starts again with 0.</summary>
     public void Reset()
     {
-      _Values = [];
+      lock (_lock) _Values = [];
       AddValue(0);
     }
   }

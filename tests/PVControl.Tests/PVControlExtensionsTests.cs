@@ -245,6 +245,20 @@ public class PVControlExtensionsTests
   }
 
   [Fact]
+  public void RunningIntAverage_AddedOnOneThread_ReadOnAnother_NeverThrows()
+  {
+    // State events add values while the 15-s cycle reads the average (review 2026-12-18): the read enumerates the queue —
+    // without the lock "Collection was modified" or a torn queue (likely, not certain, in half a second on the old code).
+    // The other half of the locking — a user command waits for the cycle's lock (PVControl.UserStateChanged) — reads
+    // live HA: not unit tested.
+    var avg = new RunningIntAverage(TimeSpan.FromMilliseconds(50));
+    using var stop = new System.Threading.CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+    var writer = System.Threading.Tasks.Task.Run(() => { int i = 0; while (!stop.IsCancellationRequested) { avg.AddValue(i++ % 1000); System.Threading.Thread.Yield(); } });
+    while (!stop.IsCancellationRequested) Assert.InRange(avg.GetAverage(), 0, 999);
+    writer.Wait();
+  }
+
+  [Fact]
   public void RunningIntAverage_LatestValueStaysWhenAllExpired()
   {
     var t = new DateTime(2026, 10, 22, 12, 0, 0, DateTimeKind.Utc);

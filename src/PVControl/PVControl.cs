@@ -358,6 +358,29 @@ namespace NetDeamon.apps.PVControl
       if (entity == null)
         return;
       PVCC_Logger.LogDebug("Entering UserStateChanged - Entity: {ent}, newState: {state}", entity.EntityId, newState);
+      // Applied between two cycles, never in the middle of one: the cycle's lock (review 2026-12-18 — a change mid-cycle
+      // gave a plan made with one EnforcePreferredSoC and the floor hold applied with another, or changed the tariff
+      // schedule while the cycle copied it). Waits for a running cycle; the cycle it triggers runs after the release.
+      await _schedLock.WaitAsync();
+      try
+      {
+        if (_subscriptions.IsDisposed) return;   // disposed (a reload) while it waited: the old instance never acts again
+        await ApplyUserChangeAsync(entity, newState);
+      }
+      finally
+      {
+        _schedLock.Release();
+      }
+#if !DEBUG
+      await ScheduledOperations();
+#endif
+    }
+
+    /// <summary>Applies a command of a PVControl entity (under the cycle's lock, <see cref="UserStateChanged"/>).</summary>
+    /// <param name="entity">The command entity.</param>
+    /// <param name="newState">Its new state.</param>
+    private async Task ApplyUserChangeAsync(Entity entity, string newState)
+    {
       // Any user change can affect a load's decision — search all windows again right away; the DP plans right after the
       // greedy cycle this change triggers (not up to a minute later: HouseEnergy.ReplanRequested).
       _house.RequestReplan($"user changed {entity.EntityId}");
@@ -479,9 +502,6 @@ namespace NetDeamon.apps.PVControl
           await PVCC_EntityManager.SetStateAsync(entity.EntityId, on ? "ON" : "OFF");
         }
       }
-#if !DEBUG
-      await ScheduledOperations();
-#endif
     }
     /// <summary>Runs one cycle (<see cref="ScheduledOperationsCore"/>) and publishes the health; a cycle requested while one runs follows right after.</summary>
     private async Task ScheduledOperations()
@@ -1519,7 +1539,8 @@ namespace NetDeamon.apps.PVControl
       PVCC_Logger.LogTrace("Finished Updating Predictions");
       // The plan that steers: the DP's while selected and fresh, else the greedy simulation's (the command chain is the same).
       await WaitForFirstDpPlanAsync(now);
-      var (dpTimeline, effective, dpStale) = Optimizer.DpSteering.Choose(_planner, _dpShadow?.LastPlan, _dpShadow?.Last?.ComputedAt, now, _house.SimulationState, _steeredState);
+      var dpLatest = _dpShadow?.Latest;   // the plan and its time from one run
+      var (dpTimeline, effective, dpStale) = Optimizer.DpSteering.Choose(_planner, dpLatest?.Plan, dpLatest?.Report.ComputedAt, now, _house.SimulationState, _steeredState);
       if (effective != _effectivePlanner)
         PVCC_Logger.LogInformation("Planner steering: {Planner}{Stale}", effective, dpStale ? " (DP plan stale)" : "");
       _house.DpSteering = dpTimeline;
@@ -1979,7 +2000,8 @@ namespace NetDeamon.apps.PVControl
       {
         try
         {
-          if (await shadow.RunAsync(sim, now, running, tariffs) is { } report && shadow.LastPlan is { } plan && !_subscriptions.IsDisposed)
+          if (await shadow.RunAsync(sim, now, running, tariffs) is { } report && shadow.Latest is { } latest
+              && ReferenceEquals(latest.Report, report) && latest.Plan is var plan && !_subscriptions.IsDisposed)   // this run's plan
           {
             await PVCC_EntityManager.SetAttributesAsync(entity.EntityId, Optimizer.DpShadow.Attributes(report));
             await PublishDpModeAsync(DateTime.Now, force: true);

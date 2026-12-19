@@ -2147,3 +2147,9 @@ a substitute for their mode forgot.
   extra loads (`ExtraLoadsW`, taken out of the live house reading) and a load's `EffectivePowerW` use the latest reading;
   the VPP curve learns only after the battery average's window plus 30 s for the inverter to apply the command (the
   power before it held over the first seconds: ≈ 13 % under a 7-kW command, a low limit at every start).
+- **One cycle at a time, also for the user's commands (2026-12-19).** A command (`UserStateChanged`) changed the house's
+  settings — the enforced minimum, the tariff schedule, a load's learned values — on its own thread while a cycle ran:
+  a plan made with one `EnforcePreferredSoC` and the floor hold applied with another. Commands now wait for the cycle's
+  lock (`_schedLock`) and trigger their cycle after the release. The DP's plan and its report are published as one
+  reference (`DpShadow.Latest`; the cycle paired a new plan with the old run's time between the two assignments); the
+  running averages lock their queue (state events add while the cycle reads).

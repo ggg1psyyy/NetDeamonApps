@@ -157,7 +157,11 @@ public class DpShadowTests : TestBase, IDisposable
     var shadow = new DpShadow(new DpShadowConfig { IntervalMinutes = 5 }, _db);
     var sim = EnergySimulator.Simulate(Input(Day.AddHours(22), 29));
     Assert.True(shadow.Due(Day.AddHours(22)));
-    Assert.NotNull(await shadow.RunAsync(sim, Day.AddHours(22).AddMinutes(1)));
+    var first = await shadow.RunAsync(sim, Day.AddHours(22).AddMinutes(1));
+    Assert.NotNull(first);
+    // the plan and its report published as one reference (the cycle reads both from one run)
+    Assert.Same(first, shadow.Latest!.Report);
+    Assert.Same(shadow.LastPlan, shadow.Latest.Plan);
     Assert.False(shadow.Due(Day.AddHours(22).AddMinutes(4)));
     Assert.True(shadow.Due(Day.AddHours(22).AddMinutes(6)));
     await shadow.RunAsync(sim, Day.AddHours(22).AddMinutes(7));    // same quarter: no second row

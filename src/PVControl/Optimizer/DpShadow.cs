@@ -71,11 +71,23 @@ namespace NetDeamon.apps.PVControl.Optimizer
     private int _running;
     private int _requested;
 
+    /// <summary>A run's plan and its comparison, published together.</summary>
+    /// <param name="Plan">The DP plan.</param>
+    /// <param name="Report">The comparison (its <see cref="DpShadowReport.ComputedAt"/> is the plan's time).</param>
+    public sealed record Result(DpPlan Plan, DpShadowReport Report);
+
+    private volatile Result? _latest;
+
+    /// <summary>The last run's plan and comparison as one reference: the cycle reads the plan and its time from one run
+    /// (they were two properties set one after the other, the report seconds after the plan — a new plan with the old
+    /// run's time between them; review 2026-12-18). Null before the first run.</summary>
+    public Result? Latest => _latest;
+
     /// <summary>The last comparison; null before the first run.</summary>
-    public DpShadowReport? Last { get; private set; }
+    public DpShadowReport? Last => _latest?.Report;
 
     /// <summary>The last DP plan; null before the first run.</summary>
-    public DpPlan? LastPlan { get; private set; }
+    public DpPlan? LastPlan => _latest?.Plan;
 
     /// <summary>Minutes between two runs while the DP plan steers.</summary>
     public const int SteeringIntervalMinutes = 1;
@@ -124,15 +136,15 @@ namespace NetDeamon.apps.PVControl.Optimizer
         var options = config.Options;
         var input = DpSteering.RunningInput(greedy.Input, running);
         var dp = await Task.Run(() => BatteryDpPlanner.Plan(input, options));
-        LastPlan = dp;
-        Last = Report(greedy, dp, now, (int)sw.ElapsedMilliseconds, options, running);
+        var report = Report(greedy, dp, now, (int)sw.ElapsedMilliseconds, options, running);
+        _latest = new Result(dp, report);
         var quarter = TimeRange.Floor(now, TimeRange.SlotMinutes);
         if (quarter > _lastLoggedQuarter)
         {
-          await LogAsync(quarter, Last, ForecastSnapshot.From(input) with { ImportTariffs = tariffs, Options = options });
+          await LogAsync(quarter, report, ForecastSnapshot.From(input) with { ImportTariffs = tariffs, Options = options });
           _lastLoggedQuarter = quarter;
         }
-        return Last;
+        return report;
       }
       finally { Volatile.Write(ref _running, 0); }
     }
