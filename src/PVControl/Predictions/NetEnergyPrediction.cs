@@ -175,6 +175,25 @@ namespace NetDeamon.apps.PVControl.Predictions
     }
 
     /// <summary>
+    /// The PV forecast a running load session is judged on: per quarter the higher of the full correction and the day
+    /// ratio alone (<see cref="WithRunningAvgCorrection(Dictionary{DateTime, int}, int, int, DateTime, bool)"/>) — a cloud
+    /// doesn't count (the battery bridges it, the user 2026-12-19), sun above the forecast does: running is never judged
+    /// stricter than a start (a constructed sunny spell at 1.5× the forecast: the calm forecast alone ended a session up to
+    /// 1¾ h earlier than a start would plan it; OptimalCloudTests).
+    /// </summary>
+    /// <param name="raw">PV forecast by slot start, Wh.</param>
+    /// <param name="shortAvgW">Live PV average of the last 15 min, W.</param>
+    /// <param name="actualPVEnergyWh">PV energy today so far, Wh.</param>
+    /// <param name="now">Current time.</param>
+    /// <returns>A corrected copy, Wh.</returns>
+    public static Dictionary<DateTime, int> ForARunningSession(Dictionary<DateTime, int> raw, int shortAvgW, int actualPVEnergyWh, DateTime now)
+    {
+      var full = WithRunningAvgCorrection(raw, shortAvgW, actualPVEnergyWh, now);
+      var calm = WithRunningAvgCorrection(raw, shortAvgW, actualPVEnergyWh, now, nearTerm: false);
+      return full.ToDictionary(kv => kv.Key, kv => Math.Max(kv.Value, calm[kv.Key]));
+    }
+
+    /// <summary>
     /// Corrects the load forecast with live data: the next slots ramped from the live average to the forecast (no day scale).
     /// </summary>
     /// <param name="raw">Load forecast by slot start, Wh.</param>

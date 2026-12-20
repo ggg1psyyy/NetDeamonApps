@@ -211,16 +211,16 @@ namespace NetDeamon.apps.PVControl
     /// </summary>
     public List<SchedulableLoadRuntime> SchedulableLoads { get; private set; } = [];
     /// <summary>
-    /// Restart hysteresis band (in SoC %) applied above the Priority/PriorityPlus SoC floor in
-    /// FindLoadWindow — see LoadSchedulingDecision.PrioritySoCGateOk.
+    /// Restart hysteresis band (in SoC %) applied above every mode's SoC floor (the preferred minimum) in
+    /// FindLoadWindow — see LoadSchedulingDecision.SoCGateOk.
     /// </summary>
-    private const int PrioritySoCHysteresisPct = 5;
+    private const int SoCGateHysteresisPct = 5;
     /// <summary>
     /// Minimum SoC % above the hard floor required before the PV-bypass exception in
-    /// PrioritySoCGateOk is even considered. Without this, the bypass could fire the instant SoC
+    /// SoCGateOk is even considered. Without this, the bypass could fire the instant SoC
     /// ticked up to exactly the floor (since a typical PV reading often already exceeds a single
     /// load's charge rate), restarting and draining straight back under the floor within
-    /// minutes — see PrioritySoCGateOk's doc comment.
+    /// minutes — see SoCGateOk's doc comment.
     /// </summary>
     private const int PvBypassMinSocBufferPct = 3;
     /// <summary>Sum of average power (W) from all schedulable loads that are actively drawing above their minimum threshold.</summary>
@@ -593,11 +593,11 @@ namespace NetDeamon.apps.PVControl
     /// <summary>The PV forecast corrected with the live data (<see cref="NetEnergyPrediction.WithRunningAvgCorrection(Dictionary{DateTime, int}, int, int, DateTime, bool)"/>);
     /// the raw forecast without a live average yet.</summary>
     /// <param name="now">The plan's time.</param>
-    /// <param name="nearTerm">False: the day ratio only (a short cloud doesn't count).</param>
-    public Dictionary<DateTime, int> PvPredictionWh(DateTime now, bool nearTerm = true) =>
-      _pvRunningAverage.Average is { } pvAvgW
-        ? NetEnergyPrediction.WithRunningAvgCorrection(Prediction_PV.TodayAndTomorrow, pvAvgW, ActualPVEnergyTodayWh(), now, nearTerm)
-        : Prediction_PV.TodayAndTomorrow;
+    /// <param name="runningSession">True: the forecast a running load session is judged on (<see cref="NetEnergyPrediction.ForARunningSession"/>).</param>
+    public Dictionary<DateTime, int> PvPredictionWh(DateTime now, bool runningSession = false) =>
+      _pvRunningAverage.Average is not { } pvAvgW ? Prediction_PV.TodayAndTomorrow
+      : runningSession ? NetEnergyPrediction.ForARunningSession(Prediction_PV.TodayAndTomorrow, pvAvgW, ActualPVEnergyTodayWh(), now)
+      : NetEnergyPrediction.WithRunningAvgCorrection(Prediction_PV.TodayAndTomorrow, pvAvgW, ActualPVEnergyTodayWh(), now);
 
     /// <summary>Priority's condition for a session: the dark window keeps the preferred minimum, and the load needs no
     /// grid the plan without it doesn't.</summary>
@@ -742,8 +742,21 @@ namespace NetDeamon.apps.PVControl
     /// <param name="load">The load.</param>
     /// <param name="baseInput">Simulation input without this load.</param>
     /// <param name="baseResult">Simulation of <paramref name="baseInput"/>.</param>
-    private void DecideLoadWindow(SchedulableLoadRuntime load, SimulationInput baseInput, SimulationResult baseResult) =>
+    private void DecideLoadWindow(SchedulableLoadRuntime load, SimulationInput baseInput, SimulationResult baseResult)
+    {
+      // One forecast for the whole decision, every mode and ruleset (the session checks, the PV window and dusk gates,
+      // PriorityPlus's scan and its pricer): a running session is judged on the PV forecast without the short-term live
+      // correction where that is lower (NetEnergyPrediction.ForARunningSession; the day ratio stays) — a cloud is bridged
+      // by the battery and never ends it (the user, 2026-12-19; constructed summer noon at 30 %: a 15-min cloud ended the
+      // session at the next quarter, OptimalCloudTests), sun above the forecast counts as for a start. A start keeps the
+      // full correction: nothing starts under a cloud.
+      if (load.ChargeNow)
+      {
+        baseInput = baseInput.WithPvPrediction(PvPredictionWh(baseInput.StartTime, runningSession: true));
+        baseResult = EnergySimulator.Simulate(baseInput);
+      }
       new LoadWindowSearch(this, load, baseInput, baseResult, PricerFor(baseInput, baseResult)).Run();
+    }
 
     /// <summary>
     /// The pricer of a load planned against a base (<see cref="Optimizer.DpLoadPricer.For"/>): the DP's while its plan
@@ -770,7 +783,6 @@ namespace NetDeamon.apps.PVControl
       DateTime now, currentSlot, tomorrowMax, priceHorizonEnd;
       DateTime? previousEnd, readyBy;
       bool wasActive, decided;
-      (SimulationInput Input, SimulationResult Without)? judged;   // FindMax's forecast, once per search
       List<ExtraLoad> previousLoads = [];
       int chargeRateW, energyNeededWh, durationMinutes;
       ExtraLoad session = null!;
@@ -938,6 +950,8 @@ namespace NetDeamon.apps.PVControl
       // (WillReachMaxSocToday, IsOvernightMinSocOk, HasNewGridVs, IsGridCheapVs) directly.
       SimulationResult RunSimFrom(DateTime start, DateTime end) => baseInput.SimulateWith(session.Between(start, end));
 
+      SimulationResult RunSim(DateTime end) => RunSimFrom(currentSlot, end);
+
       // True when a session from `start` to `end` is long enough to avoid the min-window
       // oscillation guard — either the load's natural duration is already shorter than
       // MinWindowMinutes (it ends cleanly via "target reached" next cycle, so a marginal window
@@ -954,21 +968,10 @@ namespace NetDeamon.apps.PVControl
       // Predicate must be monotone: shorter session → easier to satisfy.
       // Returns null if no 15-min session satisfies it, or if the found window is shorter
       // than MinWindowMinutes (prevents oscillation from marginal windows).
-      //
-      // One forecast for every mode: a running session is judged on the PV forecast without the short-term live
-      // correction (the day ratio stays) — a cloud is bridged by the battery and never ends it (the user, 2026-12-19;
-      // constructed summer noon at 30 %: a 15-min cloud ended the session at the next quarter instead of 16:15,
-      // OptimalCloudTests). A start keeps the full correction. The predicate gets the plan without the session on the
-      // same forecast.
+      // The predicate gets the plan without the session (baseResult; a running session's forecast: DecideLoadWindow).
       DateTime? FindMax(DateTime maxEnd, Func<SimulationResult, SimulationResult, bool> holds)
       {
-        if (judged is null)
-        {
-          var calm = wasActive ? baseInput.WithPvPrediction(_house.PvPredictionWh(now, nearTerm: false)) : baseInput;
-          judged = (calm, wasActive ? EnergySimulator.Simulate(calm) : baseResult);
-        }
-        var (input, without) = judged.Value;
-        var end = SessionPlanner.FindMaxSessionEnd(currentSlot, maxEnd, e => input.SimulateWith(session.Between(currentSlot, e)), sim => holds(sim, without));
+        var end = SessionPlanner.FindMaxSessionEnd(currentSlot, maxEnd, RunSim, sim => holds(sim, baseResult));
         return end is not null && MeetsMinWindow(currentSlot, end.Value) ? end : null;
       }
 
@@ -1012,6 +1015,41 @@ namespace NetDeamon.apps.PVControl
         return false;
       }
 
+      // The live SoC gate of every mode (the user, 2026-12-19: the modes build on each other, no mode checks the same thing
+      // differently — Optimal had its own: start at the preferred minimum, stop 10 % under it, so the lower mode drained
+      // further than Priority): planned loads never use the band under the preferred minimum (the reserve for unforeseen
+      // loads); a stopped load restarts with hysteresis (LoadSchedulingDecision.SoCGateOk). True: blocked, result set.
+      bool SoCGateStops()
+      {
+        int socFloor = _house.Battery.PreferredMinimalSoC;
+        int currentSoC = _house.Battery.BatterySoc;
+        int netPvW = _house.NetPvForLoadsW;
+
+        if (!LoadSchedulingDecision.SoCGateOk(wasActive, currentSoC, socFloor, netPvW, chargeRateW, SoCGateHysteresisPct, PvBypassMinSocBufferPct))
+        {
+          // Three distinct reasons the gate can block a restart — report the one that's
+          // actually true, rather than always blaming "PV insufficient" regardless of cause.
+          // Always state the REAL restart thresholds (PV-covered buffer floor, full hysteresis
+          // floor), even while SoC is still below socFloor itself — crossing socFloor alone is
+          // never enough to restart, and a message that only mentions socFloor reads as if it were.
+          int restartFloor   = socFloor + SoCGateHysteresisPct;
+          int pvRestartFloor = socFloor + PvBypassMinSocBufferPct;
+          string reason;
+          if (currentSoC < socFloor)
+            reason = wasActive
+              ? $"{load.Mode}: SoC {currentSoC}% < floor {socFloor}% — stopping, battery depleted"
+              : $"{load.Mode}: SoC {currentSoC}% < floor {socFloor}% — waiting to recover above {socFloor}%, then {pvRestartFloor}%+ with PV or {restartFloor}%+ to restart";
+          else if (currentSoC < pvRestartFloor)
+            reason = $"{load.Mode}: SoC {currentSoC}% < restart floor {restartFloor}% (need {pvRestartFloor}%+ before a PV-covered restart is even considered) — waiting for battery to recover";
+          else
+            reason = $"{load.Mode}: SoC {currentSoC}% < restart floor {restartFloor}% (net PV {netPvW}W < {chargeRateW}W needed) — waiting for battery to recover or PV to cover the load";
+
+          SetResult([], false, reason, null);
+          return true;
+        }
+        return false;
+      }
+
       // ── Optimal's ruleset ────────────────────────────────────────────────────────────────────
       // House reaches ~100% even WITH EV running; overnight OK; no new grid. Solar-surplus mode:
       // only active during the PV window (InPVPeriod) — outside PV hours the simulation sits at
@@ -1020,13 +1058,7 @@ namespace NetDeamon.apps.PVControl
       // window in tomorrow's PV period so the scheduled run is still visible on the dashboard
       // (chargeNow=false, ExtraLoad carries the future window).
       //
-      // Start gate: never activates when current SoC < PreferredMinimalSoC, regardless of
-      //   EnforcePreferredSoC. Prevents morning charging that would draw from an already-low
-      //   battery before PV has had a chance to recharge it.
-      // Stop gate (hysteresis): once active, continue only while
-      //   SoC ≥ max(preferred − 10 %, absolute + 5 %) — the −10 % band prevents on/off cycling
-      //   near the start threshold; the absolute+5 floor keeps the stop threshold safely above
-      //   the hardware minimum even when preferred is configured close to absolute.
+      // The live SoC gate: every mode's (SoCGateStops) — never under the preferred minimum, a restart with hysteresis.
       void RunOptimalRuleset()
       {
         if (baseResult.CurrentPVPeriod != PVPeriods.InPVPeriod)
@@ -1056,22 +1088,7 @@ namespace NetDeamon.apps.PVControl
           return;
         }
 
-        int preferred  = _house.Battery.PreferredMinimalSoC;
-        int stopFloor  = Math.Max(preferred - 10, _house.Battery.AbsoluteMinimalSoC + 5);
-        int currentSoC = _house.Battery.BatterySoc;
-
-        if (!wasActive && currentSoC < preferred)
-        {
-          SetResult([], false,
-            $"Optimal: SoC {currentSoC}% < preferred min {preferred}% — waiting for battery to charge", null);
-          return;
-        }
-        if (wasActive && currentSoC < stopFloor)
-        {
-          SetResult([], false,
-            $"Optimal: SoC {currentSoC}% dropped below stop floor {stopFloor}% (preferred {preferred}% − 10%)", null);
-          return;
-        }
+        if (SoCGateStops()) return;
 
         if (TryMinWindowLatch()) return;
 
@@ -1179,39 +1196,12 @@ namespace NetDeamon.apps.PVControl
         // while the current overnight drain pushes SoC below the required floor. This gate
         // provides a direct live-SoC check the simulation cannot substitute for.
         //
-        // Restarting uses a Schmitt trigger (LoadSchedulingDecision.PrioritySoCGateOk) rather
+        // Restarting uses a Schmitt trigger (LoadSchedulingDecision.SoCGateOk) rather
         // than the bare floor: without hysteresis, a session that just stopped at the floor
         // restarts on the next tiny SoC uptick and immediately drains back under the floor
         // again. PV surplus that already covers the charge rate bypasses the wait since it
         // won't draw the battery down further.
-        {
-          int socFloor = _house.Battery.PreferredMinimalSoC;
-          int currentSoC = _house.Battery.BatterySoc;
-          int netPvW = _house.NetPvForLoadsW;
-
-          if (!LoadSchedulingDecision.PrioritySoCGateOk(wasActive, currentSoC, socFloor, netPvW, chargeRateW, PrioritySoCHysteresisPct, PvBypassMinSocBufferPct))
-          {
-            // Three distinct reasons the gate can block a restart — report the one that's
-            // actually true, rather than always blaming "PV insufficient" regardless of cause.
-            // Always state the REAL restart thresholds (PV-covered buffer floor, full hysteresis
-            // floor), even while SoC is still below socFloor itself — crossing socFloor alone is
-            // never enough to restart, and a message that only mentions socFloor reads as if it were.
-            int restartFloor   = socFloor + PrioritySoCHysteresisPct;
-            int pvRestartFloor = socFloor + PvBypassMinSocBufferPct;
-            string reason;
-            if (currentSoC < socFloor)
-              reason = wasActive
-                ? $"{load.Mode}: SoC {currentSoC}% < floor {socFloor}% — stopping, battery depleted"
-                : $"{load.Mode}: SoC {currentSoC}% < floor {socFloor}% — waiting to recover above {socFloor}%, then {pvRestartFloor}%+ with PV or {restartFloor}%+ to restart";
-            else if (currentSoC < pvRestartFloor)
-              reason = $"{load.Mode}: SoC {currentSoC}% < restart floor {restartFloor}% (need {pvRestartFloor}%+ before a PV-covered restart is even considered) — waiting for battery to recover";
-            else
-              reason = $"{load.Mode}: SoC {currentSoC}% < restart floor {restartFloor}% (net PV {netPvW}W < {chargeRateW}W needed) — waiting for battery to recover or PV to cover the load";
-
-            SetResult([], false, reason, null);
-            return;
-          }
-        }
+        if (SoCGateStops()) return;
 
         if (TryMinWindowLatch()) return;
 

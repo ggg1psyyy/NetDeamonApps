@@ -15,8 +15,11 @@ namespace NetDeamonApps.Tests;
 /// on Optimal; at 12:05 a cloud of c minutes (PV at 10 %) lowers the live 15-min PV average and today's energy so far.
 /// The forecast goes through the live correction as in <see cref="HouseEnergy.PvPredictionWh"/>, the session is judged
 /// by <see cref="HouseEnergy.OptimalHolds"/> (the longest end that holds, as Optimal's FindMax). A running session is
-/// judged without the short-term correction (<c>nearTerm: false</c>, HouseEnergy.RunOptimalRuleset; the ruleset itself
-/// reads live HA — not unit tested).
+/// judged on <see cref="NetEnergyPrediction.ForARunningSession"/> (per quarter the higher of the full correction and the
+/// day ratio alone: a cloud doesn't count, sun above the forecast does) in every mode and ruleset — HouseEnergy.DecideLoadWindow
+/// swaps the whole decision's forecast (the checks, the PV-window gates, PriorityPlus's scan and its pricer), and every
+/// mode passes the one live SoC gate (SoCGateStops → LoadSchedulingDecision.SoCGateOk). The search itself reads live HA —
+/// not unit tested; its checks are (<see cref="HouseEnergy.PriorityHolds"/>, <see cref="HouseEnergy.OptimalHolds"/>).
 /// </summary>
 public class OptimalCloudTests : TestBase
 {
@@ -57,26 +60,27 @@ public class OptimalCloudTests : TestBase
   }
 
   /// <summary>The forecast as the plan sees it at 12:05 after a cloud of <paramref name="cloudMin"/> minutes.</summary>
-  static Dictionary<DateTime, int> Corrected(double cloudMin, bool nearTerm) => Corrected(Now, cloudMin, nearTerm);
+  static Dictionary<DateTime, int> Corrected(double cloudMin, bool running) => Corrected(Now, cloudMin, running);
 
   /// <summary>The forecast as the plan sees it at <paramref name="now"/> under a cloud for the last
   /// <paramref name="cloudMin"/> minutes.</summary>
-  static Dictionary<DateTime, int> Corrected(DateTime now, double cloudMin, bool nearTerm)
+  static Dictionary<DateTime, int> Corrected(DateTime now, double cloudMin, bool running, double sunFactor = 1)
   {
     var raw = Forecast();
-    int avgW = (int)(PvW(now) * (1 - 0.9 * Math.Min(cloudMin, 15) / 15));
+    int avgW = (int)(PvW(now) * (1 - 0.9 * Math.Min(cloudMin, 15) / 15) * sunFactor);
     int soFarWh = (int)(raw.Where(k => k.Key < now).Sum(k => k.Value * TimeRange.SlotFraction(k.Key, Day, now))
-                        - 0.9 * PvW(now.AddMinutes(-cloudMin / 2)) * cloudMin / 60);
-    return NetEnergyPrediction.WithRunningAvgCorrection(raw, avgW, soFarWh, now, nearTerm);
+                        - 0.9 * PvW(now.AddMinutes(-cloudMin / 2)) * cloudMin / 60 + (sunFactor - 1) * PvW(now) * 15 / 60);
+    return running ? NetEnergyPrediction.ForARunningSession(raw, avgW, soFarWh, now)
+      : NetEnergyPrediction.WithRunningAvgCorrection(raw, avgW, soFarWh, now);
   }
 
   /// <summary>The longest session end of the running EV that still holds; null = it stops.</summary>
-  static DateTime? LongestEnd(int soc, double cloudMin, bool nearTerm, bool priority = false) =>
-    LongestEnd(soc, Now, cloudMin, nearTerm, priority);
+  static DateTime? LongestEnd(int soc, double cloudMin, bool running, bool priority = false) =>
+    LongestEnd(soc, Now, cloudMin, running, priority);
 
-  static DateTime? LongestEnd(int soc, DateTime now, double cloudMin, bool nearTerm, bool priority = false)
+  static DateTime? LongestEnd(int soc, DateTime now, double cloudMin, bool running, bool priority = false, double sunFactor = 1)
   {
-    var input = Input(soc, now).WithPvPrediction(Corrected(now, cloudMin, nearTerm));
+    var input = Input(soc, now).WithPvPrediction(Corrected(now, cloudMin, running, sunFactor));
     var without = EnergySimulator.Simulate(input);
     DateTime? best = null;
     for (var end = now.FloorToQuarterHour().AddMinutes(15); end <= Day.AddHours(20); end = end.AddMinutes(15))
@@ -92,17 +96,17 @@ public class OptimalCloudTests : TestBase
   public void FifteenMinuteCloud_AtLowSoc_TheRunningSessionGoesOn()
   {
     // with the short-term correction: the session ends at the next quarter (12:15)
-    Assert.True(LongestEnd(30, 15, nearTerm: true) <= Day.AddHours(12).AddMinutes(30));
+    Assert.True(LongestEnd(30, 15, running: false) <= Day.AddHours(12).AddMinutes(30));
     // as a running session is judged: on until the afternoon
-    Assert.True(LongestEnd(30, 15, nearTerm: false) >= Day.AddHours(16));
+    Assert.True(LongestEnd(30, 15, running: true) >= Day.AddHours(16));
   }
 
   [Fact]
   public void ADullerDay_StillShortensTheRunningSession()
   {
     // the day ratio stays: the cloud's missing energy counts for the rest of today
-    var clear = LongestEnd(30, 0, nearTerm: false);
-    var cloudy = LongestEnd(30, 15, nearTerm: false);
+    var clear = LongestEnd(30, 0, running: true);
+    var cloudy = LongestEnd(30, 15, running: true);
     Assert.NotNull(clear);
     Assert.True(cloudy < clear, $"{cloudy:HH:mm} vs {clear:HH:mm}");
   }
@@ -119,16 +123,16 @@ public class OptimalCloudTests : TestBase
   }
 
   /// <summary>A cloud that stays from 12:00 (PV at 10 %): the clock stepped in quarters, the battery drained by the EV
-  /// and the house; when the running session stops (no end holds) and at what SoC — or the stop floor (15 %).</summary>
-  static (DateTime At, int Soc) StopUnderAPersistentCloud(int startSoc, bool nearTerm, bool priority = false)
+  /// and the house; when the running session stops (no end holds) and at what SoC — or the SoC gate (20 %).</summary>
+  static (DateTime At, int Soc) StopUnderAPersistentCloud(int startSoc, bool running, bool priority = false)
   {
-    int floor = priority ? 20 : 15;   // Priority's live gate: the preferred minimum; Optimal's stop floor: preferred − 10 %, ≥ absolute + 5
+    const int floor = 20;   // every mode's live SoC gate: the preferred minimum (LoadSchedulingDecision.SoCGateOk)
     var cloudStart = Day.AddHours(12);
     double energyWh = startSoc / 100.0 * CapacityWh;
     for (var now = cloudStart.AddMinutes(5); now < Day.AddHours(20); now = now.AddMinutes(15))
     {
       int soc = (int)(energyWh * 100 / CapacityWh);
-      if (soc < floor || LongestEnd(soc, now, (now - cloudStart).TotalMinutes, nearTerm, priority) is null) return (now, soc);
+      if (soc < floor || LongestEnd(soc, now, (now - cloudStart).TotalMinutes, running, priority) is null) return (now, soc);
       energyWh -= (EvW + HouseW - 0.1 * PvW(now.AddMinutes(7.5))) / 4 / 0.95;
     }
     return (Day.AddHours(20), (int)(energyWh * 100 / CapacityWh));
@@ -139,13 +143,14 @@ public class OptimalCloudTests : TestBase
   [InlineData(50)]
   [InlineData(70)]
   [InlineData(90)]
-  public void PersistentCloud_TheSessionStillStops_AroundTheStopFloor(int startSoc)
+  public void PersistentCloud_Optimal_RunsToTheSocGate(int startSoc)
   {
-    // 2026-12-19 measured: with the short-term part it stopped at 20–25 % (12:20…14:05), without it at 13–20 %
-    // (12:35…14:20) — the slow day ratio or Optimal's stop floor (15 %) ends it, within ~2.5 h of a cloud that stays
-    var (at, soc) = StopUnderAPersistentCloud(startSoc, nearTerm: false);
+    // 2026-12-19 measured: with the short-term part it stopped at 20–25 % (12:20…14:05), without it at the SoC gate
+    // (the preferred minimum, 20 %; the quarter steps of ~8 % overshoot to 13 % — the live gate stops within a cycle),
+    // within ~2.5 h of a cloud that stays
+    var (at, soc) = StopUnderAPersistentCloud(startSoc, running: true);
     Assert.True(at < Day.AddHours(15), $"{at:HH:mm}");
-    Assert.True(soc >= 13, $"{soc} %");
+    Assert.True(soc is >= 13 and <= 20, $"{soc} %");
   }
 
   [Theory]
@@ -158,8 +163,8 @@ public class OptimalCloudTests : TestBase
     // forecast (FindMax), Optimal is Priority's check plus 100 % today: never longer than Priority's
     foreach (double cloud in new[] { 0.0, 15 })
     {
-      var priority = LongestEnd(soc, cloud, nearTerm: false, priority: true);
-      var optimal = LongestEnd(soc, cloud, nearTerm: false);
+      var priority = LongestEnd(soc, cloud, running: true, priority: true);
+      var optimal = LongestEnd(soc, cloud, running: true);
       Assert.NotNull(priority);
       Assert.True(optimal is null || optimal <= priority, $"{optimal:HH:mm} vs {priority:HH:mm}");
     }
@@ -169,8 +174,8 @@ public class OptimalCloudTests : TestBase
   public void Priority_FifteenMinuteCloud_AtLowSoc_TheRunningSessionGoesOn()
   {
     // 2026-12-19 measured: 12:15 with the short-term part, 17:45 without
-    Assert.True(LongestEnd(30, 15, nearTerm: true, priority: true) <= Day.AddHours(12).AddMinutes(30));
-    Assert.True(LongestEnd(30, 15, nearTerm: false, priority: true) >= Day.AddHours(17));
+    Assert.True(LongestEnd(30, 15, running: false, priority: true) <= Day.AddHours(12).AddMinutes(30));
+    Assert.True(LongestEnd(30, 15, running: true, priority: true) >= Day.AddHours(17));
   }
 
   [Theory]
@@ -182,8 +187,23 @@ public class OptimalCloudTests : TestBase
   {
     // 2026-12-19 measured: with the short-term part it stopped at 20–25 %, without it at the gate (20 %; the quarter
     // steps of ~8 % overshoot to 13–20 % — the live gate stops within a cycle), within ~2.5 h
-    var (at, soc) = StopUnderAPersistentCloud(startSoc, nearTerm: false, priority: true);
+    var (at, soc) = StopUnderAPersistentCloud(startSoc, running: true, priority: true);
     Assert.True(at < Day.AddHours(15), $"{at:HH:mm}");
     Assert.True(soc <= 20, $"{soc} %");
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public void SunnySpell_ARunningSession_NeverJudgedStricterThanAStart(bool priority)
+  {
+    // sun at 1.5× the forecast: with the day ratio alone a running session ended up to 1¾ h before a start's end
+    // (Optimal at 65 %: 18:00 vs 19:45, 2026-12-20) — ForARunningSession keeps the higher quarter
+    foreach (int soc in Enumerable.Range(4, 17).Select(i => i * 5))
+    {
+      var start = LongestEnd(soc, Now, 0, running: false, priority, sunFactor: 1.5);
+      var run = LongestEnd(soc, Now, 0, running: true, priority, sunFactor: 1.5);
+      Assert.True(start is null || run >= start, $"{soc} %: start {start:HH:mm}, running {run:HH:mm}");
+    }
   }
 }

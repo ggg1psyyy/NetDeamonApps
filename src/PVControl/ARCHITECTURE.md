@@ -502,7 +502,7 @@ Wraps the config with live state:
 | Mode | Behaviour |
 |---|---|
 | `Off` | Never schedule |
-| `Optimal` (= 10) | PV only — never battery, never grid |
+| `Optimal` (= 10) | PV surplus: the battery still reaches 100 % today — never grid |
 | `Priority` (= 20) | Optimal + may draw the battery down to its configured minimum |
 | `PriorityPlus` (= 30) | Priority + one additional bonus ruleset for cheap grid import — see below |
 | `Emergency` | Run immediately, ignore battery/PV conditions |
@@ -827,7 +827,7 @@ tank model update, at the latest every `ReplanIntervalMinutes` (15).
 | `WarmWater/WarmWaterControl.cs` | Pure control decision (start a run, boost) and the daily comfort windows |
 | `WarmWater/WarmWaterController.cs` | HA side: history fit, entities, replanning, service calls |
 | `WarmWater/WarmWaterConfig.cs` | YAML config + `PVConfig.WarmWater` |
-| `../Planning/Simulator/LoadSchedulingDecision.cs` | Schmitt-trigger logic. `Decide()` is used only via unit tests (main flow uses the simulation oracle); `PrioritySoCGateOk()` is wired into `HouseEnergy.FindLoadWindow`'s live Priority/PriorityPlus SoC gate |
+| `../Planning/Simulator/LoadSchedulingDecision.cs` | Schmitt-trigger logic. `Decide()` is used only via unit tests (main flow uses the simulation oracle); `SoCGateOk()` is wired into `HouseEnergy.FindLoadWindow`'s live Priority/PriorityPlus SoC gate |
 
 ---
 
@@ -2168,6 +2168,21 @@ a substitute for their mode forgot.
   100 % today): its 15-minute cloud at 30 % ended the session at 12:15 too, now 17:45. In winter Optimal changes
   nothing (100 % today isn't reached); Priority's running sessions ride out a cloud too. The price: a cloud that stays
   is bridged longer — stepped quarter by quarter (EV 3.7 kW draining ~33 %/h), the session ended at 20–25 % SoC with
-  the short-term part and at 13–20 % without (12:35…14:20, by the slow day ratio or the stop floor of 15 %); the day ratio moves slowly.
+  the short-term part and at 13–20 % without (12:35…14:20, by the slow day ratio or Optimal's former stop floor of 15 %); the day ratio moves slowly.
   Priority the same: 20–25 % with the short-term part, at its gate (the preferred minimum, 20 %) without (the test's
   quarter steps of ~8 % overshoot to 13 %; the live gate stops within a cycle).
+- **The modes build on each other — one gate, one check, one forecast (2026-12-20).** The user: no mode may check the
+  same thing differently from another, only add to the mode below it; things must never drift apart, least of all in
+  the wrong direction. Two places had: (1) Optimal had its own live SoC gate — start at the preferred minimum, stop
+  10 % under it (at least absolute + 5) — while Priority stopped at the preferred minimum and restarted with
+  hysteresis: the lower mode drained further than the higher one, into the band the README keeps for unforeseen loads.
+  Every mode now passes Priority's gate (`SoCGateStops` → `LoadSchedulingDecision.SoCGateOk`; floor the preferred
+  minimum, a start or restart at +5 %, or +3 % while PV covers the load). Optimal stops at 20 % instead of 15 % (with
+  the current settings) and starts at 25 % (23 % with PV covering the load) instead of 20 %. (2) PriorityPlus's price scan, the PV-window and dusk gates still judged
+  a running session on the full live correction while its checks used the calm forecast: `DecideLoadWindow` now swaps
+  the forecast for the whole decision (input, plan without the load, the DP pricer): the gates read the same forecast
+  as the checks. The running session's forecast is per quarter the higher of the full correction and the day ratio
+  alone (`NetEnergyPrediction.ForARunningSession`): with the calm one alone, sun at 1.5× the forecast ended a running
+  session up to 1¾ h before a start's end (Optimal at 65 %: 18:00 vs 19:45) — running was stricter than starting, a
+  start/stop cycle on a marginal day. Live in winter: the EV's PriorityPlus session, while running, is
+  judged and priced on the calm forecast (a session from the grid keeps its supply, `keepFromGrid`).
