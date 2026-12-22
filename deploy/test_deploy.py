@@ -26,7 +26,7 @@ class KeepTests(unittest.TestCase):
     def test_live_settings_and_data_are_never_copied(self):
         import fnmatch
         keep = lambda n: any(fnmatch.fnmatch(n, p) for p in deploy.KEEP)
-        for n in ['appsettings.json', 'appsettings.Production.json', 'energy_history.db', 'energy_costs.db-wal', 'x.db.bak-1']:
+        for n in ['appsettings.json', 'appsettings.Production.json', 'energy_history.db', 'energy_costs.db-wal', 'energy_history.db-journal', 'x.db.bak-1']:
             self.assertTrue(keep(n), n)
         for n in ['NetDeamonApps.dll', 'PVControl.yaml', 'PVControl.deps.json']:
             self.assertFalse(keep(n), n)
@@ -100,12 +100,32 @@ class InstallTests(unittest.TestCase):
             deploy.install(lambda: calls.append('stop'), copy, lambda: calls.append('start'))
         self.assertEqual(['stop', 'copy', 'start'], calls)
 
-    def test_a_failed_stop_copies_nothing(self):
+    def test_a_failed_stop_copies_nothing_but_starts(self):
+        # The stop's answer timed out, the add-on stopped all the same (a start of a running one does nothing): started
+        # once, without the 10 min of retries, and the stop's error is the one reported.
         calls = []
         def stop(): raise OSError('HA unreachable')
         with self.assertRaises(OSError):
-            deploy.install(stop, lambda: calls.append('copy'), lambda: calls.append('start'))
-        self.assertEqual([], calls)
+            deploy.install(stop, lambda: calls.append('copy'), lambda retry_s=None: calls.append(('start', retry_s)))
+        self.assertEqual([('start', 0)], calls)
+        def refused(retry_s): raise RuntimeError('HTTP Error 500')
+        with self.assertRaisesRegex(OSError, 'HA unreachable'):
+            deploy.install(stop, lambda: calls.append('copy'), refused)
+
+
+class ReportTests(unittest.TestCase):
+    def test_a_live_plugin_the_build_no_longer_has_is_reported(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as live:
+            for d in ('PVControl', 'OldApp'): os.makedirs(os.path.join(live, d))
+            open(os.path.join(live, 'note.txt'), 'w').close()
+            self.assertEqual(['OldApp'], deploy.retired_plugins(live, ['PVControl', 'DataLogger']))
+        self.assertEqual([], deploy.retired_plugins(live, ['PVControl']))   # no folder yet
+
+    def test_ha_reloads_the_packages_helpers_too(self):
+        package = {'template': [], 'input_number': {}, 'input_boolean': {}, 'input_datetime': {}}
+        self.assertEqual(['automation/reload', 'script/reload', 'input_boolean/reload', 'input_datetime/reload', 'input_number/reload',
+                          'template/reload'], deploy.reload_services(package))
 
 
 if __name__ == '__main__':

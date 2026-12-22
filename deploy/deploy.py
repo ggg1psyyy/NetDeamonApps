@@ -13,7 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PUBLISH = os.path.join(ROOT, 'src', 'Host', 'bin', 'Release', 'net11.0', 'publish')
 HA_FILES = os.path.join(ROOT, 'src', 'PVControl', 'HA')
 # Never overwritten in the add-on folder: the live settings and every app's data.
-KEEP = ['appsettings*.json', '*.db', '*.db-shm', '*.db-wal', '*.db.bak*', 'held_prices.json', 'totals.json', '*.yaml.bak-*']
+KEEP = ['appsettings*.json', '*.db', '*.db-shm', '*.db-wal', '*.db-journal', '*.db.bak*', 'held_prices.json', 'totals.json', '*.yaml.bak-*']
 # Live app configs kept per plugin before a deploy overwrites them (<App>.yaml.bak-<time>: not *.yaml, NetDaemon
 # doesn't read it); the real YAMLs aren't in git, these copies are their history.
 YAML_BACKUPS = 10
@@ -163,14 +163,33 @@ def backup_config(live_dir, name, stamp, keep=YAML_BACKUPS):
 
 
 def install(stop, copy, start):
-    """Stops the add-on, copies, starts it again — also if the copy fails. Copying over a running add-on rewrote its
+    """Stops the add-on, copies, starts it again — also if the copy fails, or the stop (then nothing is copied): a stop
+    whose answer got lost (a timeout) had stopped it, and nothing started it again. Copying over a running add-on rewrote its
     DLLs under the process: .NET loads a method's code from the mapped file when it first runs, and on 2026-11-07 the
     apps' DisposeAsync at shutdown failed with BadImageFormatException (Bad IL range)."""
-    stop()
+    try:
+        stop()
+    except Exception as e:
+        print(now(), f'stop failed ({e}): nothing copied, one start in case it stopped all the same')
+        try: start(0)
+        except Exception as e2: print(now(), f'start failed too ({e2}): check the add-on')
+        raise
     try:
         copy()
     finally:
         start()
+
+
+def retired_plugins(live_dir, plugins):
+    """Plugin folders of the add-on the build no longer has: the host still loads them (every folder there)."""
+    if not os.path.isdir(live_dir): return []
+    return sorted(d for d in os.listdir(live_dir) if d not in plugins and os.path.isdir(os.path.join(live_dir, d)))
+
+
+def reload_services(package):
+    """What `ha --write` reloads: automations, scripts and every domain of the package (its helpers too: a new or changed
+    input_number was only there after the next HA restart)."""
+    return [f'{domain}/reload' for domain in ['automation', 'script', *sorted(package)]]
 
 
 def files_in(folder):
@@ -196,6 +215,8 @@ def apps(cfg, dry_run):
     live_plugins = os.path.join(cfg['addon_folder'], 'apps', 'plugins')
     changed = changed_configs(os.path.join(PUBLISH, 'apps', 'plugins'), live_plugins, plugins)
     print('config changed:', ', '.join(f'{n}.yaml' for n in changed) if changed else 'none')
+    for name in retired_plugins(live_plugins, plugins):   # not deleted: its data may still be wanted
+        print(f'warning: {name} is live but not in the build — it keeps running until its folder is removed by hand')
     if dry_run:
         print('dry run: nothing copied, no restart'); return
 
@@ -227,8 +248,8 @@ def apps(cfg, dry_run):
         ha.call('services/hassio/addon_stop', {'addon': cfg['addon']})
         print(now(), 'stopped', cfg['addon'])
 
-    def start():
-        retrying(lambda: ha.call('services/hassio/addon_start', {'addon': cfg['addon']}))
+    def start(retry_s=START_RETRY_S):
+        retrying(lambda: ha.call('services/hassio/addon_start', {'addon': cfg['addon']}), retry_s=retry_s)
         print(now(), 'started', cfg['addon'])
 
     install(stop, copy, start)
@@ -244,7 +265,8 @@ def apps(cfg, dry_run):
         shown = s['state'] if s else 'missing'
         print(f'  {e}: {shown} {s["attributes"].get("summary", "") if s else ""}')
         if e in sensors and commit not in shown: ok = False
-    print(now(), 'deployed' if ok else 'VERSION NOT CONFIRMED: check the add-on log')
+    if not ok: sys.exit(f'{now()} VERSION NOT CONFIRMED: check the add-on log')
+    print(now(), 'deployed')
 
 
 def ha_files(cfg, write):
@@ -310,9 +332,10 @@ def ha_files(cfg, write):
     print('check_config:', result.get('result'), result.get('errors') or '')
     if result.get('result') != 'valid':
         sys.exit('HA config invalid: nothing reloaded; restore the backups')
-    for svc in ('automation/reload', 'script/reload', 'template/reload'):
+    services = reload_services(yaml.safe_load(pkg2))
+    for svc in services:
         ha.call('services/' + svc, {})
-    print(now(), 'reloaded automations, scripts, templates')
+    print(now(), 'called', ', '.join(services))
 
 
 def main():

@@ -26,13 +26,15 @@ python -m unittest discover deploy      # the script's tests
   the live ones and keeps each live one it replaces as `<App>.yaml.bak-<time>` (the newest 10)
 - restarts also during a force charge or a high import: PVControl seeds the running quarter's import from the
   meters' history and restores the import cap's state
-- stops the add-on, copies the publish output into its folder (keeping the live `appsettings*.json`, every DB, PVControl's `held_prices.json` and `totals.json` and the config backups `<App>.yaml.bak-<time>`;
+- stops the add-on, copies the publish output into its folder (keeping the live `appsettings*.json`, every DB with its journal files, PVControl's `held_prices.json` and `totals.json` and the config backups `<App>.yaml.bak-<time>`;
   files the build no longer has are removed from the plugin folders) and starts it again — also if the copy fails;
   never copies over the running add-on (it would rewrite the DLLs under the process); a refused start (a backup began after the check)
-  is retried every 15 s for up to 10 min
-- waits until `version_entities` show the deployed commit
+  is retried every 15 s for up to 10 min; if the stop fails nothing is copied, and one start is tried in case it stopped
+  all the same
+- warns of a plugin folder the build no longer has (the host still loads it); it isn't deleted, its data may be wanted
+- waits until `version_entities` show the deployed commit; if they don't, it ends with an error (exit code 1)
 
 `ha`: replaces PVControl's automations in `automations.yaml` by `id` (appends missing ones), the
 `pv_control_apply_mode` script in `scripts.yaml` and the `packages/pv_control_inverter.yaml` package; checks the
 result is still valid YAML with unique ids and nothing else lost, and with `--write` writes only what changed,
-runs HA's config check and reloads automations, scripts and templates.
+runs HA's config check and reloads automations, scripts and every domain of the package (its helpers too).
