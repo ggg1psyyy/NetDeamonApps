@@ -177,24 +177,10 @@ public class RunningTotalsTests : IDisposable
     Assert.Equal(75.178f, m.TotalCostEur, 3);
   }
 
-  /// <summary>HA still starting: every entity without a state.</summary>
-  sealed class NoStates : IHaContext
-  {
-    public EntityState? GetState(string entityId) => null;
-    public IObservable<Event> Events => Observable.Empty<Event>();
-    public IObservable<StateChange> StateAllChanges() => Observable.Empty<StateChange>();
-    public IReadOnlyList<Entity> GetAllEntities() => [];
-    public void CallService(string domain, string service, ServiceTarget? target = null, object? data = null) { }
-    public Task<JsonElement?> CallServiceWithResponseAsync(string domain, string service, ServiceTarget? target = null, object? data = null) => Task.FromResult<JsonElement?>(null);
-    public Area? GetAreaFromEntityId(string entityId) => null;
-    public EntityRegistration? GetEntityRegistration(string entityId) => null;
-    public void SendEvent(string eventType, object? data = null) { }
-  }
-
   [Fact]
   public void TheDec7Restart_NoStatesYet_TheConfigurationIsStillFine()
   {
-    var ha = new NoStates();
+    var ha = new FakeHa();   // still starting: every entity without a state
     var config = new PVConfig
     {
       CurrentImportPriceEntities = [new Entity(ha, "sensor.epex_a"), new Entity(ha, "sensor.epex_b")],

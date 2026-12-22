@@ -59,13 +59,13 @@ public sealed class WarmWaterController
     Config = config;
     if (Config.PowerEntity is not null)
     {
-      if (Config.PowerEntity.TryGetStateValue(out float p)) _power.AddValue((int)Math.Round(p));
-      Config.PowerEntity.StateChanges().Subscribe(_ =>
-      {
-        if (Config.PowerEntity.TryGetStateValue(out float w)) _power.AddValue((int)Math.Round(w));
-      });
+      ReadPower();
+      Config.PowerEntity.StateChanges().Subscribe(_ => ReadPower());
     }
   }
+
+  /// <summary>Reads the heat pump's power into its average (on its event and every cycle, <see cref="HouseEnergy.ReadPowers"/>).</summary>
+  public void ReadPower() => _power.AddValue(Config.PowerEntity.Reading());
 
   // ── Live state ─────────────────────────────────────────────────────────────────────────────
   public WarmWaterMode Mode => _modeEntity?.State is { } s && Enum.TryParse(s, true, out WarmWaterMode m) ? m : WarmWaterMode.Off;

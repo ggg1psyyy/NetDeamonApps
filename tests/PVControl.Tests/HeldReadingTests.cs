@@ -14,7 +14,7 @@ public class HeldReadingTests
 {
   static readonly DateTime T0 = new(2026, 10, 21, 13, 27, 47);
 
-  static HeldReading Soc() => new(TimeSpan.FromMinutes(2));
+  static HeldReading<int> Soc() => new(TimeSpan.FromMinutes(2));
 
   [Fact]
   public void Dropout_LiveCycleAt132815_UsesLastGoodSoc()

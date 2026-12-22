@@ -162,7 +162,6 @@ Values are in **Wh per 15-min slot**.
 |---|---|---|
 | `Prediction_Load` | SQLite history (avg per local hour of day, recent days weighted more) | House base load |
 | `Prediction_PV` | OpenMeteo via HA sensors (today + tomorrow kWh) | Solar production |
-| `Prediction_NetEnergy` | PV − Load (with running-average correction) | Net surplus/deficit |
 | `Prediction_BatterySoC` | Simulation output | Battery SoC % per slot |
 
 `HourlyWeightedAverageLoadPrediction` strips historical EV/car-charging from the base load
@@ -228,11 +227,10 @@ morning's outage put 0 into the export price's hourly mean (09:00: 0.171 instead
 
 ### PV running-average correction (`NetEnergyPrediction.WithRunningAvgCorrection`)
 
-Applied to the PV forecast both when computing `Prediction_NetEnergy` and when building
-`SimulationInput.PVPredictionWh`. Two-stage:
+Applied to the PV forecast when building `SimulationInput.PVPredictionWh` (`HouseEnergy.PvPredictionWh`). Two-stage:
 
 1. **Day-scale ratio** (all today slots from the running one on):
-   `ratio = actual_PV_energy_today_Wh / Σ(forecast midnight → now, running slot pro rata)`
+   `ratio = actual_PV_energy_today_Wh / Σ(forecast midnight → its reading, running slot pro rata)`
    Corrects for persistent over/under-prediction (e.g. cloudy day).
    Skipped when forecast sum < 50 Wh (night/dawn/dusk). Clamped to [0.0, 2.0]. Tomorrow untouched.
 
@@ -390,7 +388,7 @@ A day is scored from DataLogger's whole hourly table (~19k rows, read like the l
 ## RunSimulation() step by step
 
 ```
-1. Refresh predictions (Load if date changed, PV always, NetEnergy always)
+1. Refresh predictions (Load if date changed, PV always)
    Load's day rollover (NeedsDayRollover) is logged as information; only a failed
    recalculation is an error (once), retried every cycle — or every 5 min while invalid.
    All predictions get the same `now` (UpdateData(now) → PopulateData(now), validated against
@@ -820,7 +818,7 @@ tank model update, at the latest every `ReplanIntervalMinutes` (15).
 | `../Planning/Simulator/ExtraLoad.cs` | A load injected into a simulation (name, power, time window) |
 | `Managers/SchedulableLoadConfig.cs` | YAML config + `PVConfig` partial |
 | `Managers/SchedulableLoadRuntime.cs` | Live runtime state per load |
-| `Predictions/NetEnergyPrediction.cs` | PV − load + `WithRunningAvgCorrection` (day-scale + near-term ramp) |
+| `Predictions/NetEnergyPrediction.cs` | The live corrections of the forecasts: `WithRunningAvgCorrection` (day-scale + near-term ramp), `ForARunningSession` |
 | `Predictions/` | 4 prediction classes + abstract base `Prediction` + `PredictionContainer` |
 | `WarmWater/TankModel.cs` | Learned tank model (heating rate, standby loss, usage, power) and its fit |
 | `WarmWater/WarmWaterPlanner.cs` | Heating prices per slot, the dynamic-program plan, the automatic forecast |
@@ -2209,3 +2207,24 @@ A review of the whole code after the DP had steered for seven weeks. What follow
   than 2 h.
 - **The DataLogger's `daily` table is gone** (the user doesn't use it, nothing read it): it was a second set of
   period rules to keep right, and its counters lost energy after a day under 0.5 kWh. Existing DBs keep the old rows.
+- **Unavailable is unknown, not a number.** Three sensors still read as one: the car's level as 0 % (a session for its
+  whole capacity), today's PV energy as 0 Wh (day ratio 0: no PV left today for as long as it lasted, the DP buys), and a
+  charger's power as its last reading for as long as it was gone (11 kW taken out of a house load that no longer had
+  them: a negative base load). Now:
+  - the level is held for 15 min, then unknown — no session is started on it. Not the battery SoC's 2 min: the one long
+    dropout in 10 days was an HA restart, 251 s (2026-12-22 09:08), and a car's level moves 3–4 % in 15 min at 11 kW.
+    `Emergency` charges on the last known level; the car stops itself. The last reading goes over a restart with the
+    session state (`restore_state`): an HA restart restarts PVControl too, minutes before the car's sensor is back.
+  - today's PV energy keeps its last reading *with its time* (`CounterInterpolator.Today`), and the day ratio compares it
+    with the forecast up to that time: it stays as last measured, however long the counter is gone — no hold time to
+    choose. Nothing read today is 0 Wh as of midnight: the forecast as it is.
+  - the power averages take the unavailability in (`RunningIntAverage.AddValue(null)`): a silent sensor's value holds, an
+    unavailable one's leaves with the average's window. Every cycle reads every power (`HouseEnergy.ReadPowers`), so an
+    event lost is caught up too.
+  - a load whose power isn't measured counts with its usual power while its switch is on, else 0
+    (`SchedulableLoadRuntime.PowerW`): one number, taken out of the house load, put back for the floor's deficit and
+    counted by the import cap — 0 W made the car's 11 kW the house's. It keeps the battery's hold for its grid session
+    (`MayBeDrawing`) — the plan's word, instead of the battery feeding a car nobody measures. An unknown house load
+    leaves no PV free for the loads (`NetPvW`) and isn't a deviation from the forecast.
+  - one reader for the power and energy sensors (`Extensions.Reading`): the import cap parsed whole numbers only, "609.4"
+    would have been no reading.

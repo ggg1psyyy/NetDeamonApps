@@ -61,7 +61,7 @@ public sealed class DataLoggerRunTests : IDisposable
   async Task<DataLogger> StartedAsync()
   {
     var logger = new DataLogger(_api, NullLogger<DataLogger>.Instance,
-      new Config(new DataLoggerConfig { DBLocation = _db, BatterySoCEntity = new Entity(new NoStates(), "sensor.soc") }),
+      new Config(new DataLoggerConfig { DBLocation = _db, BatterySoCEntity = new FakeHa().Entity("sensor.soc") }),
       new HistoricalScheduler(DateTimeOffset.Now));
     await ((IAsyncInitializable)logger).InitializeAsync(CancellationToken.None);
     await logger.ScheduleRun();
@@ -96,18 +96,5 @@ public sealed class DataLoggerRunTests : IDisposable
     }
 
     public Task<T?> PostApiCallAsync<T>(string apiPath, CancellationToken cancelToken, object? data = null) => throw new NotSupportedException();
-  }
-
-  sealed class NoStates : IHaContext
-  {
-    public EntityState? GetState(string entityId) => null;
-    public IObservable<Event> Events => throw new NotSupportedException();
-    public IObservable<StateChange> StateAllChanges() => throw new NotSupportedException();
-    public IReadOnlyList<Entity> GetAllEntities() => [];
-    public void CallService(string domain, string service, ServiceTarget? target = null, object? data = null) { }
-    public Task<JsonElement?> CallServiceWithResponseAsync(string domain, string service, ServiceTarget? target = null, object? data = null) => Task.FromResult<JsonElement?>(null);
-    public Area? GetAreaFromEntityId(string entityId) => null;
-    public EntityRegistration? GetEntityRegistration(string entityId) => null;
-    public void SendEvent(string eventType, object? data = null) { }
   }
 }

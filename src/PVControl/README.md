@@ -332,6 +332,8 @@ For each load defined in YAML (e.g. `"EV Charger"` → slug `ev_charger`):
 | `sensor.pv_control_<slug>_total_energy` | Cumulative energy consumed by this load (kWh; needs `ActualEnergyEntity`) |
 | `sensor.pv_control_<slug>_total_cost` | Cumulative cost for this load (€; needs `ActualEnergyEntity`): PV free, grid at the import price, battery at its average cost ÷ the round trip (per kWh delivered) |
 
+While the load's level sensor is unavailable its last reading counts for 15 min (an HA restart takes minutes); after that the level is unknown: the load isn't started (`Level unknown`), only `Emergency` charges on. `current_level` is empty then.
+
 Attributes of `charge_now`: `charge_status_reason`, `mode`, `target_level`, `current_level`, `power_avg_w`, `net_pv_w`, `charge_start_predicted`, `charge_end_predicted`, `charge_end_predicted_soc`, `planned_sessions` (current/next session plus planned follow-ups), `zz_charge_timeline` (prefixed so it sorts last in the HA GUI), `ready_by`, `energy_per_level_kwh`, `learned_power_w`, `last_plan`, `last_plan_reason`, `restore_state` (the session read back after a restart: running or not, start/stop and their modes for the min-on/min-off latches, the planned sessions), `price_scan` (PriorityPlus: the pricer — `dp: ` while the DP plan steers — then the earliest / cheapest / last plan start with their extra cost, the greedy simulation's cost next to each in brackets while the DP prices, and whether any start was under the price limit). A session window's length comes from the energy still needed (counted from now in the running slot); follow-up sessions cover the rest.
 
 ## Schedulable loads
@@ -525,6 +527,7 @@ dotnet test tests/PVControl.Tests
 | `InverterCommandTests` | Versioned inverter command: version only on change, the published command restored after a restart, battery power per mode, sync health |
 | `ImportCapTests` | Import cap: counters in priority order with fallback, the running quarter, the month's peak, the guard (battery first, then extra loads, reaction time), health |
 | `ImportCapSimulationTests` | Import cap in the plan: grid charging yields to the load, NeedToCharge under the cap, PriorityPlus never over it, warm-water starts wait, DataLogger v8 |
+| `UnavailableSensorTests` | An unavailable sensor is unknown, never a number: a load's level held 15 min, then unknown; today's PV energy keeps its last reading with its time; a power leaves its average with the window; the base load never negative |
 | `HeldReadingTests` | Battery SoC held through sensor dropouts, stale after 2 min → normal mode (the import cap's and off-grid's pause still switches loads off; the tariff roll and the cost log run on) |
 | `RunningSlotTests` | No jumps at quarter boundaries: the running slot counts only its rest, the PV energy counter made continuous |
 | `DpDeviationTests`, `DpPruneEqualChargesTests` | A hold or feed-in first saves at least 1 ct per kWh it moves; charge targets the quarter's limit caps skipped — the same plan |

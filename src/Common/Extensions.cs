@@ -163,6 +163,10 @@ namespace NetDeamon.apps
       }
       return 1f;
     }
+    /// <summary>A power or energy sensor's reading in W or Wh, rounded; null = unavailable (or not configured).</summary>
+    /// <param name="sensor">The sensor.</param>
+    public static int? Reading(this Entity? sensor) => sensor is not null && sensor.TryGetStateValue(out float w) ? (int)Math.Round(w) : null;
+
     /// <summary>Reads an entity's state as a typed value.</summary>
     /// <typeparam name="T">float, int, string, DateTime, bool ("on") or an enum (by name).</typeparam>
     /// <param name="entity">Entity to read.</param>

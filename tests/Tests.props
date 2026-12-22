@@ -10,6 +10,8 @@
   <!-- The apps' YAML configs (sample in git, real one local): every key binds to its config class. -->
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)ConfigKeys.cs" Link="ConfigKeys.cs" />
+    <!-- An HA context without HA. -->
+    <Compile Include="$(MSBuildThisFileDirectory)FakeHa.cs" Link="FakeHa.cs" />
   </ItemGroup>
 
   <ItemGroup>

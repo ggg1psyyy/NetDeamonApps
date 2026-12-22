@@ -39,13 +39,13 @@ public class BatteryState
   }
 
   /// <summary>Adds a battery power reading to the 1-min average.</summary>
-  /// <param name="value">Battery power, W (positive = charging).</param>
-  public void AddBatteryPowerValue(int value) => _battChargeAverage.AddValue(value);
+  /// <param name="value">Battery power, W (positive = charging); null = the sensor is unavailable.</param>
+  public void AddBatteryPowerValue(int? value) => _battChargeAverage.AddValue(value);
 
   /// <summary>How long the last good SoC is used through a sensor dropout; after that the SoC is
   /// unavailable (<see cref="IsSoCUnavailable"/>) and PVControl hands the inverter back to normal mode.</summary>
   public static readonly TimeSpan SoCMaxHold = TimeSpan.FromMinutes(2);
-  private readonly HeldReading _soc = new(SoCMaxHold);
+  private readonly HeldReading<int> _soc = new(SoCMaxHold);
 
   /// <summary>Reads the SoC sensor into the held reading (null when unknown).</summary>
   private void ReadSoC() =>

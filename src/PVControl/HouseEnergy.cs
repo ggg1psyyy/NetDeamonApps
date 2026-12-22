@@ -40,8 +40,6 @@ namespace NetDeamon.apps.PVControl
     { get; private set; }
     /// <summary>The PV forecast's steering forecast (<see cref="PvForecast.PvForecastShadow.Steering"/>); null: none.</summary>
     public Func<PvForecast.SteeringForecast?> PvSteering { get; set; } = () => null;
-    public Prediction Prediction_NetEnergy
-    { get; private set; }
     public Prediction Prediction_BatterySoC
     { get; private set; }
 
@@ -54,21 +52,12 @@ namespace NetDeamon.apps.PVControl
       _loadRunningAverage = new RunningIntAverage(TimeSpan.FromMinutes(5));
       if (PVCC_Config.CurrentHouseLoadEntity is null)
         throw new NullReferenceException("HouseLoadEntity not available");
-      if (PVCC_Config.CurrentHouseLoadEntity.TryGetStateValue(out int load))
-      {
-        _loadRunningAverage.AddValue(load);
-        _houseLoadAverage.AddValue(load);
-      }
 
       _pvRunningAverage = new RunningIntAverage(TimeSpan.FromMinutes(15));
       if (PVCC_Config.CurrentPVPowerEntity is null)
         throw new NullReferenceException("CurrentPVPowerEntity not available");
-      if (PVCC_Config.CurrentPVPowerEntity.TryGetStateValue(out int pv))
-        AddPVPower(pv);
 
       _gridRunningAverage = new RunningIntAverage(TimeSpan.FromMinutes(1));
-      if (PVCC_Config.CurrentGridPowerEntity.TryGetStateValue(out int grid))
-        _gridRunningAverage.AddValue(grid);
 
       if (string.IsNullOrEmpty(PVCC_Config.DBLocation))
         throw new NullReferenceException("No DBLocation available");
@@ -99,8 +88,6 @@ namespace NetDeamon.apps.PVControl
         throw new NullReferenceException("PV Forecast entities are not available");
       Prediction_PVRaw = new OpenMeteoSolarForecastPrediction(PVCC_Config.ForecastPVEnergyTodayEntities, PVCC_Config.ForecastPVEnergyTomorrowEntities);
       Prediction_PV = new SteeredPvPrediction(Prediction_PVRaw, () => PvSteering());
-
-      Prediction_NetEnergy = new NetEnergyPrediction(Prediction_PV, Prediction_Load, _loadRunningAverage, _pvRunningAverage, true, ActualPVEnergyTodayWh);
 
       if (PVCC_Config.BatterySoCEntity is null)
         throw new NullReferenceException("BatterySoCEntity not available");
@@ -137,8 +124,6 @@ namespace NetDeamon.apps.PVControl
         if (schedLoad.Config.ActualPowerEntity is not null)
         {
           schedLoad.PowerAverage = new RunningIntAverage(TimeSpan.FromMinutes(2));
-          if (schedLoad.Config.ActualPowerEntity.TryGetStateValue(out float initPow))
-            schedLoad.PowerAverage.AddValue((int)Math.Round(initPow));
           schedLoad.Config.ActualPowerEntity.StateChanges().SubscribeAsync(async _ => await UserStateChanged(schedLoad.Config.ActualPowerEntity));
         }
         if (schedLoad.Config.ActualEnergyEntity is not null)
@@ -156,7 +141,7 @@ namespace NetDeamon.apps.PVControl
           meter.Book(initWh, 0);   // the base: the first reading books nothing
         meter.Config.EnergyEntity.StateChanges().SubscribeAsync(async _ => await UserStateChanged(meter.Config.EnergyEntity));
       }
-
+      ReadPowers();
     }
     // ── Sub-objects ───────────────────────────────────────────────────────────────────────
     /// <summary>Battery state (SoC, power average, floors).</summary>
@@ -239,8 +224,7 @@ namespace NetDeamon.apps.PVControl
     /// averages (put back next to the averages). Since the averages are time-weighted an EV that starts ramps into its
     /// 2-minute average — taken out of the instant house reading, the base load read up to its power too high.</param>
     private int ActiveSchedulableLoadPowerW(bool latest = false) => ActiveLoadW(
-      SchedulableLoads.Where(l => l.PowerAverage != null)
-        .Select(l => (latest ? l.PowerAverage!.Latest ?? 0 : l.PowerAverage!.GetAverage(), l.Config.MinActivePowerW)),
+      SchedulableLoads.Select(l => (l.PowerW(latest), l.Config.MinActivePowerW)),
       WarmWater?.ActivePower(latest) ?? 0);
 
     /// <summary>
@@ -320,27 +304,10 @@ namespace NetDeamon.apps.PVControl
         if (Prices.UpdatePriceList(DateTime.Now))
           RequestReplan("prices updated");
       }
-      if (entity.EntityId == PVCC_Config.CurrentBatteryPowerEntity?.EntityId && PVCC_Config.CurrentBatteryPowerEntity.TryGetStateValue(out int bat))
-      {
-        Battery.AddBatteryPowerValue(bat);
-
-      }
-      if (entity.EntityId == PVCC_Config.CurrentHouseLoadEntity?.EntityId && PVCC_Config.CurrentHouseLoadEntity.TryGetStateValue(out int load))
-      {
-        // Subtract actually-measured schedulable load power so the average tracks only base
-        // house load — matching the historical prediction which excludes these via excludeColumns.
-        // Without this, NetEnergyPrediction double-counts the load: once via the elevated
-        // running average and once via the ExtraLoad injected into the simulation.
-        // Only subtract loads with a confirmed active ActualPowerEntity reading (above
-        // MinActivePowerW) — this correctly handles cases where ChargeNow=true but the
-        // load isn't actually drawing (e.g. EV not connected).
-        _loadRunningAverage.AddValue(load - ActiveSchedulableLoadPowerW(latest: true));
-        _houseLoadAverage.AddValue(load);
-      }
-      if (entity.EntityId == PVCC_Config.CurrentPVPowerEntity?.EntityId && PVCC_Config.CurrentPVPowerEntity.TryGetStateValue(out int pv))
-      {
-        AddPVPower(pv);
-      }
+      if (entity.EntityId == PVCC_Config.CurrentBatteryPowerEntity?.EntityId) ReadBatteryPower();
+      if (entity.EntityId == PVCC_Config.CurrentHouseLoadEntity?.EntityId) ReadHouseLoad();
+      if (entity.EntityId == PVCC_Config.CurrentPVPowerEntity?.EntityId) ReadPVPower();
+      if (entity.EntityId == PVCC_Config.CurrentGridPowerEntity?.EntityId) ReadGridPower();
       if (entity.EntityId == PVCC_Config.DailyExportEnergyEntity?.EntityId && PVCC_Config.DailyExportEnergyEntity.TryGetStateValue(out float export))
       {
         await Costs.OnExportEnergyChangedAsync(export, Prices.PriceListExport);
@@ -357,11 +324,9 @@ namespace NetDeamon.apps.PVControl
       foreach (var schedLoad in SchedulableLoads.Where(l => l.Config.ActualPowerEntity is not null
         && entity.EntityId == l.Config.ActualPowerEntity!.EntityId))
       {
+        ReadLoadPower(schedLoad);
         if (schedLoad.Config.ActualPowerEntity!.TryGetStateValue(out float p))
-        {
-          schedLoad.PowerAverage!.AddValue((int)Math.Round(p));
           await LearnPowerAsync(schedLoad, p);
-        }
       }
       foreach (var schedLoad in SchedulableLoads.Where(l => l.Config.ActualEnergyEntity is not null
         && entity.EntityId == l.Config.ActualEnergyEntity!.EntityId))
@@ -404,11 +369,45 @@ namespace NetDeamon.apps.PVControl
         if (booked > 0)
           await PublishTotalAsync(meter.Total, meter.TotalCostEurEntity);
       }
-      if (entity.EntityId == PVCC_Config.CurrentGridPowerEntity?.EntityId && PVCC_Config.CurrentGridPowerEntity.TryGetStateValue(out int grid))
-      {
-        _gridRunningAverage.AddValue(grid);
-      }
     }
+
+    /// <summary>Reads every live power into its average: each cycle, besides the sensors' own events — an average then also
+    /// learns of a sensor that is unavailable, and an event lost isn't missed for longer than a cycle.</summary>
+    public void ReadPowers()
+    {
+      ReadBatteryPower();
+      foreach (var load in SchedulableLoads) ReadLoadPower(load);
+      WarmWater?.ReadPower();
+      ReadHouseLoad();   // after the loads: it leaves them out
+      ReadPVPower();
+      ReadGridPower();
+    }
+
+    private void ReadBatteryPower() => Battery.AddBatteryPowerValue(PVCC_Config.CurrentBatteryPowerEntity.Reading());
+    private static void ReadLoadPower(SchedulableLoadRuntime load) => load.PowerAverage?.AddValue(load.Config.ActualPowerEntity.Reading());
+    private void ReadGridPower() => _gridRunningAverage.AddValue(PVCC_Config.CurrentGridPowerEntity.Reading());
+
+    /// <summary>PV's power into its average and the PV energy interpolation (nothing is added to that while it's unavailable).</summary>
+    private void ReadPVPower()
+    {
+      int? watts = PVCC_Config.CurrentPVPowerEntity.Reading();
+      _pvRunningAverage.AddValue(watts);
+      _pvEnergyToday.AddPower(DateTime.Now, watts ?? 0);
+    }
+
+    private void ReadHouseLoad()
+    {
+      int? load = PVCC_Config.CurrentHouseLoadEntity.Reading();
+      _loadRunningAverage.AddValue(BaseLoadW(load, ActiveSchedulableLoadPowerW(latest: true)));
+      _houseLoadAverage.AddValue(load);
+    }
+
+    /// <summary>The base house load: the measured load less the extra loads' power (<see cref="ActiveLoadW"/>) — the
+    /// history the forecast learns from leaves them out too, and the simulation adds them as ExtraLoads (counted twice
+    /// otherwise). Never negative: when a load stops, the house's reading shows it before its own does.</summary>
+    /// <param name="houseW">The house load, W; null = unavailable.</param>
+    /// <param name="activeLoadW">The extra loads drawing now, W.</param>
+    public static int? BaseLoadW(int? houseW, int activeLoadW) => houseW is { } h ? Math.Max(0, h - activeLoadW) : null;
 
     private int _bugFixCounter = 0;
     private readonly Dictionary<DateTime, int> _actualSoCHistory = new();
@@ -486,7 +485,6 @@ namespace NetDeamon.apps.PVControl
         WeatherLoad.UpdateData(now);
       }
       Prediction_PV.UpdateData(now);
-      Prediction_NetEnergy.UpdateData(now);
 
       // Build the base SimulationInput without extra loads. FindEVChargingWindow will run
       // multiple test simulations to find the valid EV charging window, then we run the
@@ -550,7 +548,7 @@ namespace NetDeamon.apps.PVControl
       }
 
       // House load staying off its forecast means the plans assumed a load that isn't happening.
-      if (_loadDeviation.Observe(now, CurrentAverageHouseLoad, Energy.SlotW(Prediction_Load.CurrentValue)))
+      if (_loadRunningAverage.Average is { } houseW && _loadDeviation.Observe(now, houseW, Energy.SlotW(Prediction_Load.CurrentValue)))
         RequestReplan("house load off forecast");
 
       // Warm water first: the tank needs heating whatever the other loads do, so the loads below
@@ -570,8 +568,7 @@ namespace NetDeamon.apps.PVControl
       // the same cheap quarters; after the loop the base is the simulation with every load.
       foreach (var load in SchedulableLoads.OrderByDescending(l => l.Config.Priority))
       {
-        float level = load.Config.CurrentLevelEntity is not null && load.Config.CurrentLevelEntity.TryGetStateValue(out float lv) ? lv : -1;
-        var snapshot = new ReplanSnapshot(now, Battery.BatterySoc, level, load.IsDrawingPower, IsLatched(load, now));
+        var snapshot = new ReplanSnapshot(now, Battery.BatterySoc, load.LevelAt(now) ?? -1, load.IsDrawingPower, IsLatched(load, now));
         var reason = ReplanPolicy.Reason(load.LastPlan, snapshot, load.Config.ReplanIntervalMinutes, load.TakeReplanRequest());
         if (reason is not null)
         {
@@ -590,14 +587,17 @@ namespace NetDeamon.apps.PVControl
       UpdateSoCPrediction(now);
     }
 
-    /// <summary>The PV forecast corrected with the live data (<see cref="NetEnergyPrediction.WithRunningAvgCorrection(Dictionary{DateTime, int}, int, int, DateTime, bool)"/>);
+    /// <summary>The PV forecast corrected with the live data (<see cref="NetEnergyPrediction.WithRunningAvgCorrection(Dictionary{DateTime, int}, int, int, DateTime, bool, DateTime?)"/>);
     /// the raw forecast without a live average yet.</summary>
     /// <param name="now">The plan's time.</param>
     /// <param name="runningSession">True: the forecast a running load session is judged on (<see cref="NetEnergyPrediction.ForARunningSession"/>).</param>
-    public Dictionary<DateTime, int> PvPredictionWh(DateTime now, bool runningSession = false) =>
-      _pvRunningAverage.Average is not { } pvAvgW ? Prediction_PV.TodayAndTomorrow
-      : runningSession ? NetEnergyPrediction.ForARunningSession(Prediction_PV.TodayAndTomorrow, pvAvgW, ActualPVEnergyTodayWh(), now)
-      : NetEnergyPrediction.WithRunningAvgCorrection(Prediction_PV.TodayAndTomorrow, pvAvgW, ActualPVEnergyTodayWh(), now);
+    public Dictionary<DateTime, int> PvPredictionWh(DateTime now, bool runningSession = false)
+    {
+      if (_pvRunningAverage.Average is not { } pvAvgW) return Prediction_PV.TodayAndTomorrow;
+      var (pvWh, readAt) = _pvEnergyToday.Today(now, PVCC_Config.TodayPVEnergyEntity.Reading());   // the counter in Wh
+      return runningSession ? NetEnergyPrediction.ForARunningSession(Prediction_PV.TodayAndTomorrow, pvAvgW, pvWh, now, readAt)
+        : NetEnergyPrediction.WithRunningAvgCorrection(Prediction_PV.TodayAndTomorrow, pvAvgW, pvWh, now, readAt: readAt);
+    }
 
     /// <summary>Priority's condition for a session: the dark window keeps the preferred minimum, and the load needs no
     /// grid the plan without it doesn't.</summary>
@@ -827,6 +827,10 @@ namespace NetDeamon.apps.PVControl
 
         if (load.Config.CurrentLevelEntity is null || load.EnergyPerLevelKwh <= 0)
         { SetResult([], false, "CurrentLevelEntity or energy per level not configured", null); return; }
+
+        // Emergency charges anyway, on the last level known (the car stops itself).
+        if (load.LevelAt(now) is null && load.Mode != LoadSchedulingMode.Emergency)
+        { SetResult([], false, $"Level unknown ({load.Config.CurrentLevelEntity.EntityId} unavailable for over {SchedulableLoadRuntime.LevelHold.TotalMinutes:F0} min)", null); return; }
 
         if (load.CurrentLevel >= load.TargetLevel)
         { SetResult([], false, $"Target reached ({load.CurrentLevel:F0}{load.Config.LevelUnit} ≥ {load.TargetLevel:F0}{load.Config.LevelUnit})", null); return; }
@@ -1433,7 +1437,7 @@ namespace NetDeamon.apps.PVControl
         return new InverterState(OverrideMode, ForceChargeReasons.UserMode);
 
       planned = LiveRules(planned, Prices.HasImportPriceAt(now),
-        SchedulableLoads.Any(l => l.IsDrawingPower && l.ExtraLoads.Any(e => e.FromGrid && e.Covers(now))),
+        SchedulableLoads.Any(l => l.MayBeDrawing && l.ExtraLoads.Any(e => e.FromGrid && e.Covers(now))),
         Battery.EnforcePreferredSoC, Battery.BatterySoc, Battery.HardFloorPct,
         deficit: Deficit(_loadRunningAverage.Average, ActiveSchedulableLoadPowerW(), CurrentAveragePVPower));
 
@@ -1476,36 +1480,18 @@ namespace NetDeamon.apps.PVControl
     /// <see cref="ActiveLoadW"/>). The published <c>net_pv_w</c> took a load's power out a second time and showed a
     /// surplus that big too high (review 2026-12-18).
     /// </summary>
-    public int NetPvForLoadsW => CurrentAveragePVPower - CurrentAverageHouseLoad;
+    public int NetPvForLoadsW => NetPvW(CurrentAveragePVPower, _loadRunningAverage.Average);
 
+    /// <summary><see cref="NetPvForLoadsW"/>; an unknown house load leaves none (it read as 0 W: all of PV free).</summary>
+    /// <param name="pvW">PV's average, W.</param>
+    /// <param name="houseW">The base house load's average, W; null = unknown.</param>
+    public static int NetPvW(int pvW, int? houseW) => houseW is { } h ? pvW - h : 0;
+
+    /// <summary>Today's PV energy: the inverter's counter (0.1-kWh steps) made continuous with the PV power since its last step.</summary>
     private readonly CounterInterpolator _pvEnergyToday = new(100);
-
-    /// <summary>Adds a PV reading to the average and the PV energy interpolation.</summary>
-    /// <param name="watts">PV power, W.</param>
-    private void AddPVPower(int watts)
-    {
-      _pvRunningAverage.AddValue(watts);
-      _pvEnergyToday.AddPower(DateTime.Now, watts);
-    }
-
-    /// <summary>Today's PV energy (Wh): the inverter counter (0.1 kWh steps) made continuous with
-    /// the PV power since its last step (<see cref="CounterInterpolator"/>).</summary>
-    private int ActualPVEnergyTodayWh()
-    {
-      if (PVCC_Config.TodayPVEnergyEntity.TryGetStateValue(out float wh))
-        return _pvEnergyToday.Value(DateTime.Now, (int)wh);
-      return 0;
-    }
 
     /// <summary>Grid power, 1-min average, W (positive = import).</summary>
     public int CurrentAverageGridPower => _gridRunningAverage.GetAverage() * -1;
-
-    /// <summary>Adds a grid reading to the 1-min average.</summary>
-    /// <param name="value">Grid sensor value, W (negative = import).</param>
-    public void AddAverageGridPowerValue(int value)
-    {
-      _gridRunningAverage.AddValue(value);
-    }
 
     /// <summary>The simulation timeline (now → end of tomorrow) from the last RunSimulation() call.</summary>
     public IReadOnlyList<SimulationSlot> SimulationTimeline => _simulationResult?.Slots ?? [];

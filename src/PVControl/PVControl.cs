@@ -1294,11 +1294,10 @@ namespace NetDeamon.apps.PVControl
       double maxA = PVCC_Config.MaxBatteryChargeA;
       var running = _house.SchedulableLoads.Where(l => l.ChargeNow).ToList();
       // Short dropouts bridged with the last good reading (as the SoC's); longer, the guard is blind.
-      int? Reading(NetDaemon.HassModel.Entities.Entity? e) => e is not null && e.TryGetStateValue(out int w) ? w : null;
-      _gridReading.Update(now, Reading(PVCC_Config.CurrentGridPowerEntity));
-      _houseReading.Update(now, Reading(PVCC_Config.CurrentHouseLoadEntity));
-      _pvReading.Update(now, Reading(PVCC_Config.CurrentPVPowerEntity));
-      int? Held(HeldReading r) => r.IsStale(now) ? null : r.Value;
+      _gridReading.Update(now, PVCC_Config.CurrentGridPowerEntity.Reading());
+      _houseReading.Update(now, PVCC_Config.CurrentHouseLoadEntity.Reading());
+      _pvReading.Update(now, PVCC_Config.CurrentPVPowerEntity.Reading());
+      int? Held(HeldReading<int> r) => r.IsStale(now) ? null : r.Value;
       int? gridW = Held(_gridReading), houseW = Held(_houseReading), pvW = Held(_pvReading);
       string? blind = ImportCap.ImportCapGuard.MissingReadings(("grid", gridW), ("house load", houseW), ("PV", pvW));
       _importCap = PVCC_Config.MaxGridImportW <= 0
@@ -1311,11 +1310,11 @@ namespace NetDeamon.apps.PVControl
             GridImportW: Math.Max(0, -gridW!.Value),
             HouseLoadW: houseW!.Value,
             PvW: pvW!.Value,
-            ExtraLoadsW: _house.SchedulableLoads.Sum(l => l.PowerAverage?.Latest ?? 0),   // now, as the house reading it's taken out of
+            ExtraLoadsW: _house.SchedulableLoads.Sum(l => l.PowerW(latest: true)),   // now, as the house reading it's taken out of
             ExtraLoadsOn: running.Count > 0,
             ExtraLoadsNominalW: running.Sum(l => l.LearnedPowerW),
             ExtraLoadsStartingW: running.Where(l => ImportCap.ImportCapGuard.IsStartingUp(now, l.SwitchedOnAt, l.IsDrawingPower))
-              .Sum(l => ImportCap.ImportCapGuard.StartingReserveW(l.LearnedPowerW, l.Config.ActualPowerEntity is { } e && e.TryGetStateValue(out int w) ? w : 0)),
+              .Sum(l => ImportCap.ImportCapGuard.StartingReserveW(l.LearnedPowerW, l.PowerW(latest: true))),
             ExtraLoadsPaused: _importCap.PauseExtraLoads,
             MaxChargeA: maxA,
             VoltageV: PVCC_Config.BatteryVoltageV,
@@ -1361,7 +1360,7 @@ namespace NetDeamon.apps.PVControl
     /// (<see cref="ScheduledOperationsCore"/>), not unit tested: it needs the HA/MQTT publication.</summary>
     private DateTime? _lastOkCycle;
     /// <summary>The import cap's live readings, held through short dropouts (<see cref="ImportCap.ImportCapGuard.ReadingHold"/>).</summary>
-    private readonly HeldReading _gridReading = new(ImportCap.ImportCapGuard.ReadingHold), _houseReading = new(ImportCap.ImportCapGuard.ReadingHold),
+    private readonly HeldReading<int> _gridReading = new(ImportCap.ImportCapGuard.ReadingHold), _houseReading = new(ImportCap.ImportCapGuard.ReadingHold),
       _pvReading = new(ImportCap.ImportCapGuard.ReadingHold);
     private DateTime _lastHourlyRowCheck;
     private DateTime? _lastHourlyRow;
@@ -1504,6 +1503,7 @@ namespace NetDeamon.apps.PVControl
     {
       PVCC_Logger.LogTrace("Entering Schedule");
       DateTime now = DateTime.Now;
+      _house.ReadPowers();   // also what no event told: a sensor unavailable since the start, an event lost
       // Independent of the battery SoC: the cap holds even while PVControl doesn't plan.
       await ImportCapCycleAsync(now);
       ObserveOffGrid(now);
@@ -1558,9 +1558,6 @@ namespace NetDeamon.apps.PVControl
       // must still drop yesterday at midnight.
       if (_house.Prices.UpdatePriceList(now))
         _house.RequestReplan("prices updated");
-      // update Grid Values for Inverter Check, as it won't update if it stays the same
-      if (PVCC_Config.CurrentGridPowerEntity.TryGetStateValue(out int grid))
-        _house.AddAverageGridPowerValue(grid);
       var inverterState = InverterCommand.HoldMinimumRun(_house.ProposedStateAt(now), _publishedState, _publishedStateSince, now);
       if (inverterState.Mode != _publishedState.Mode)
         _publishedStateSince = now;
@@ -1677,7 +1674,7 @@ namespace NetDeamon.apps.PVControl
           charge_status_reason = pausedBy is not null ? $"{pausedBy} — plan: {load.ChargeReasonAt(now)}" : load.ChargeReasonAt(now),
           mode = load.Mode.ToString(),
           target_level = load.TargetLevel,
-          current_level = load.CurrentLevel,
+          current_level = load.LevelAt(now),   // null: unknown
           level_unit = load.Config.LevelUnit,
           power_avg_w = load.PowerAverage?.GetAverage() ?? 0,
           net_pv_w = netPvW,

@@ -50,13 +50,17 @@ namespace NetDeamon.apps.PVControl.Managers
   /// <param name="StopTime">Last stop; null when running or cleared.</param>
   /// <param name="StopMode">Mode at the stop.</param>
   /// <param name="Sessions">The planned sessions.</param>
+  /// <param name="Level">The load's last known level; null in an older state.</param>
+  /// <param name="LevelAt">When it was read: the hold (<see cref="SchedulableLoadRuntime.LevelHold"/>) goes on over the restart
+  /// — with HA itself restarting, the level's sensor comes back minutes after PVControl.</param>
   public sealed record LoadSessionState(bool ChargeNow, DateTime? StartTime, LoadSchedulingMode? StartMode,
-    DateTime? StopTime, LoadSchedulingMode? StopMode, List<SessionWindow> Sessions)
+    DateTime? StopTime, LoadSchedulingMode? StopMode, List<SessionWindow> Sessions, float? Level = null, DateTime? LevelAt = null)
   {
     /// <summary>A load's state now.</summary>
     /// <param name="load">The load.</param>
     public static LoadSessionState Of(SchedulableLoadRuntime load) => new(load.ChargeNow, load.SessionStartTime, load.SessionStartMode,
-      load.SessionStopTime, load.SessionStopMode, load.ExtraLoads.Select(e => new SessionWindow(e.StartTime, e.EndTime, e.PowerW, e.FromGrid)).ToList());
+      load.SessionStopTime, load.SessionStopMode, load.ExtraLoads.Select(e => new SessionWindow(e.StartTime, e.EndTime, e.PowerW, e.FromGrid)).ToList(),
+      load.LastLevel, load.LastLevelAt);
 
     /// <summary>
     /// Restores the state into a load after a restart: sessions that ended meanwhile are dropped (and with them a run
@@ -81,6 +85,7 @@ namespace NetDeamon.apps.PVControl.Managers
       load.SessionStopTime = running ? null : StopTime ?? (ChargeNow ? known.Where(s => s.End <= now).Select(s => (DateTime?)s.End).Max() : null);
       load.SessionStopMode = running ? null : StopMode ?? (ChargeNow ? StartMode : null);
       load.MarkSettingsRestore();
+      if (Level is { } level && LevelAt is { } at) load.RestoreLevel(level, at);
     }
   }
 

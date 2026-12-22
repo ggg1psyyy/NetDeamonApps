@@ -19,7 +19,7 @@ public class ImportCapTests
     // the EV — exactly when the guard couldn't see. Now: bridged for ReadingHold, then the loads paused, the battery as last.
     Assert.Null(ImportCapGuard.MissingReadings(("grid", -2000), ("house load", 900), ("PV", 0)));
     Assert.Equal("house load, PV", ImportCapGuard.MissingReadings(("grid", -2000), ("house load", null), ("PV", null)));
-    var r = new HeldReading(ImportCapGuard.ReadingHold);
+    var r = new HeldReading<int>(ImportCapGuard.ReadingHold);
     var t = new DateTime(2026, 12, 18, 12, 0, 0);
     r.Update(t, 900);
     r.Update(t.AddSeconds(72), null);                       // the longest dropout in 14 days: still bridged
@@ -597,12 +597,7 @@ public class RetiredEntitiesTests
   [Fact]
   public void NoRetiredEntity_IsUsedInTheHaFilesOrTheConfig()
   {
-    var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
-    while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA")))
-      dir = dir.Parent;
-    Assert.NotNull(dir);
-    string src = System.IO.Path.Combine(dir.FullName, "src", "PVControl");
-    var files = System.IO.Directory.GetFiles(System.IO.Path.Combine(src, "HA"), "*.yaml").Concat(ConfigKeys.Files("PVControl"));
+    var files = HaFilesTests.HaFiles().Concat(ConfigKeys.Files("PVControl"));
     foreach (var file in files)
     {
       string text = System.IO.File.ReadAllText(file);
@@ -625,21 +620,11 @@ public class RetiredEntitiesTests
 /// <c>description:</c>. The package and the dashboard card aren't edited there and may keep comments.</summary>
 public class HaFilesTests
 {
-  /// <summary>The repository's folder (the tests run from their output folder below it).</summary>
-  private static string Root()
-  {
-    var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
-    while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA")))
-      dir = dir.Parent;
-    Assert.NotNull(dir);
-    return dir.FullName;
-  }
-
   /// <summary>PVControl's HA files (paths).</summary>
-  private static string[] HaFiles() => System.IO.Directory.GetFiles(System.IO.Path.Combine(Root(), "src", "PVControl", "HA"), "*.yaml");
+  public static string[] HaFiles() => System.IO.Directory.GetFiles(System.IO.Path.Combine(ConfigKeys.Root(), "src", "PVControl", "HA"), "*.yaml");
 
   /// <summary>One of PVControl's HA files (its text).</summary>
-  private static string HaFile(string name) => System.IO.File.ReadAllText(System.IO.Path.Combine(Root(), "src", "PVControl", "HA", name));
+  private static string HaFile(string name) => System.IO.File.ReadAllText(System.IO.Path.Combine(ConfigKeys.Root(), "src", "PVControl", "HA", name));
 
   [Fact]
   public void InverterSync_OneReapplyAtATime_AndInSyncClearsTheBlock()
@@ -770,7 +755,7 @@ public class HaFilesTests
   public void BatteryShaving_TheLimitAutomation_TheShortRunTime_AndTheLoopLimit()
   {
     var (limit, apply, sync, deploy) = (HaFile("ImportLimit.yaml"), HaFile("ApplyMode.yaml"),
-      HaFile("InverterSync.yaml"), System.IO.File.ReadAllText(System.IO.Path.Combine(Root(), "deploy", "deploy.py")));
+      HaFile("InverterSync.yaml"), System.IO.File.ReadAllText(System.IO.Path.Combine(ConfigKeys.Root(), "deploy", "deploy.py")));
     // the automation is deployed, writes the loops' limit from import_limit_w, only while a loop runs, the cap when PV Control is stale
     Assert.Contains("'1793042000003': 'ImportLimit.yaml'", deploy);
     Assert.Contains("attribute: import_limit_w", limit);

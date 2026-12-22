@@ -121,7 +121,7 @@ public class ParseExtensionsTests
   [InlineData("unavailable", false)]
   public void TryGetStateValue_Float_FiniteOnly(string state, bool ok)
   {
-    var entity = new Entity(new OneState(state), "sensor.x");
+    var entity = new FakeHa().Entity("sensor.x", state);
     Assert.Equal(ok, entity.TryGetStateValue(out float _, numericalGetBaseValue: false));
   }
 
@@ -136,7 +136,7 @@ public class ParseExtensionsTests
   public async Task EntityHistory_AFailedRequestIsNotNoData(string answer, int? entries)
   {
     var api = new HistoryApi(answer);
-    var entity = new Entity(new OneState("5"), "sensor.x");
+    var entity = new FakeHa().Entity("sensor.x", "5");
     var start = new DateTime(2026, 12, 22, 10, 0, 0, DateTimeKind.Utc);
 
     var (ok, history) = await api.GetEntityHistoryAsync(entity, start, CancellationToken.None);
@@ -159,19 +159,5 @@ public class ParseExtensionsTests
       _ => Task.FromResult((T?)(object)System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(answer)),
     };
     public Task<T?> PostApiCallAsync<T>(string apiPath, CancellationToken cancelToken, object? data = null) => throw new NotSupportedException();
-  }
-
-  /// <summary>An HA context with one state for every entity (an Entity reads its state through it).</summary>
-  sealed class OneState(string state) : IHaContext
-  {
-    public EntityState? GetState(string entityId) => new() { EntityId = entityId, State = state };
-    public IObservable<Event> Events => throw new NotSupportedException();
-    public IObservable<StateChange> StateAllChanges() => throw new NotSupportedException();
-    public IReadOnlyList<Entity> GetAllEntities() => [];
-    public void CallService(string domain, string service, ServiceTarget? target = null, object? data = null) { }
-    public Task<System.Text.Json.JsonElement?> CallServiceWithResponseAsync(string domain, string service, ServiceTarget? target = null, object? data = null) => Task.FromResult<System.Text.Json.JsonElement?>(null);
-    public Area? GetAreaFromEntityId(string entityId) => null;
-    public EntityRegistration? GetEntityRegistration(string entityId) => null;
-    public void SendEvent(string eventType, object? data = null) { }
   }
 }

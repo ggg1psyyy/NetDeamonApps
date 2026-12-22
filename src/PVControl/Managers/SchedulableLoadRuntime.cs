@@ -58,7 +58,7 @@ namespace NetDeamon.apps.PVControl.Managers
     public CounterReader EnergyCounter { get; } = new();
 
     /// <summary>Running power average. Set by HouseEnergy when ActualPowerEntity is configured.</summary>
-    public RunningIntAverage? PowerAverage { get; internal set; }
+    public RunningIntAverage? PowerAverage { get; set; }
 
     // ── Live derived properties ────────────────────────────────────────────────────────────
     /// <summary>Current scheduling mode: from YAML config or the auto-created HA select entity.</summary>
@@ -100,16 +100,36 @@ namespace NetDeamon.apps.PVControl.Managers
 
 
 
-    /// <summary>Current level read from the HA sensor entity (SoC %, temperature °C, …).</summary>
-    public float CurrentLevel
+    /// <summary>How long the level's last reading is used while its sensor is unavailable. Longer than the battery SoC's:
+    /// the level moves only while the load runs (15 min of an 11-kW charge are 3–4 % of a car), and an HA restart left it
+    /// unavailable for 251 s (2026-12-22 09:08).</summary>
+    public static readonly TimeSpan LevelHold = TimeSpan.FromMinutes(15);
+    private readonly HeldReading<float> _level = new(LevelHold);
+
+    /// <summary>The level now, from the HA sensor entity (SoC %, temperature °C, …), held through a dropout
+    /// (<see cref="LevelHold"/>); null = unknown. It read as 0 — an empty car, charged for its whole capacity.</summary>
+    /// <param name="now">Current time.</param>
+    public float? LevelAt(DateTime now)
     {
-      get
-      {
-        if (!Config.CurrentLevelEntity.TryGetStateValue(out float v))
-          PVCC_Logger.LogError("Load {load}: could not get current level from {entity}", Config.Name, Config.CurrentLevelEntity.EntityId);
-        return v;
-      }
+      _level.Update(now, Config.CurrentLevelEntity is not null && Config.CurrentLevelEntity.TryGetStateValue(out float v) ? v : null);
+      return _level.IsStale(now) ? null : _level.Value;
     }
+
+    /// <summary>The last level read; null if none yet.</summary>
+    public float? LastLevel => _level.Value;
+    /// <summary>When it was read.</summary>
+    public DateTime? LastLevelAt => _level.LastGood;
+
+    /// <summary>Takes the last level known before a restart, unless one was read since.</summary>
+    /// <param name="level">The level.</param>
+    /// <param name="at">When it was read.</param>
+    public void RestoreLevel(float level, DateTime at)
+    {
+      if (_level.LastGood is null) _level.Update(at, level);
+    }
+
+    /// <summary>The last known level, however old (0 if there never was one): <see cref="LevelAt"/> tells whether it's known.</summary>
+    public float CurrentLevel => LevelAt(DateTime.Now) ?? _level.Value ?? 0;
 
     // ── Learned characteristics (start from config, persisted in HA, editable there) ────────
     /// <summary>Number entity holding <see cref="EnergyPerLevelKwh"/>. Always auto-created in HA.</summary>
@@ -150,6 +170,17 @@ namespace NetDeamon.apps.PVControl.Managers
 
     /// <summary>True while the load measurably draws power.</summary>
     public bool IsDrawingPower => PowerAverage?.Average is { } avg && avg > Config.MinActivePowerW;
+
+    /// <summary>The load's power, W, as it is taken out of the house load, put back into it and counted by the import cap:
+    /// measured, or while its sensor is unavailable its usual power if its switch is on (0 W read as "not drawing": the
+    /// car's 11 kW became the house's). 0 without a power sensor: its draw stays in the house load.</summary>
+    /// <param name="latest">The latest reading instead of the 2-min average.</param>
+    public int PowerW(bool latest) => PowerAverage is null ? 0
+      : (latest ? PowerAverage.Latest : PowerAverage.Average) ?? (SwitchedOnAt is not null ? LearnedPowerW : 0);
+
+    /// <summary>Whether the load may be drawing: measured (<see cref="IsDrawingPower"/>), or not measured now (its power
+    /// sensor unavailable, or none configured) — then the plan's word counts.</summary>
+    public bool MayBeDrawing => PowerAverage?.Average is null || IsDrawingPower;
 
     /// <summary>Energy still needed to reach TargetLevel, in Wh.</summary>
     public int EnergyNeededWh => NeededWh(TargetLevel, CurrentLevel, EnergyPerLevelKwh);
