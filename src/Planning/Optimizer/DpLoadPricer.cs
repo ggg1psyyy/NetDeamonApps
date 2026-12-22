@@ -109,13 +109,17 @@ public sealed class DpLoadPricer : ILoadPricer
   }
 
   /// <summary>A quarter of the plan at an energy: its mode — grid_only where a load from the grid holds the battery, as
-  /// the simulation and the DP do (<see cref="SimulationInput.BatteryHeldForLoad"/>) — and the flows.</summary>
+  /// the simulation and the DP do (<see cref="SimulationInput.BatteryHeldForLoad"/>), and where normal would cross an
+  /// enforced minimum with the load (<see cref="BatteryDpPlanner.NormalCrossesFloor"/>), as the DP planning with it would
+  /// hold — and the flows. Without the latter the load ran the battery through the floor and its penalty was the load's
+  /// price: 3.93 €/kWh at a flat 0.265 (2026-12-16 13:00, 1.7 kW; review 2026-12-22).</summary>
   private static ReplayQuarter Step(SimulationInput input, DpSlot s, int energyWh, double fraction)
   {
     var (pv, load, extra) = input.SlotEnergyWh(s.Time);
     int total = load + extra;
-    var mode = s.Mode is InverterModes.normal or InverterModes.feedin_priority && input.BatteryHeldForLoad(s.Time, pv, total)
-      ? InverterModes.grid_only : s.Mode;
+    bool held = s.Mode is InverterModes.normal or InverterModes.feedin_priority && (input.BatteryHeldForLoad(s.Time, pv, total)
+      || (input.EnforcePreferredSoc && BatteryDpPlanner.NormalCrossesFloor(input, s.Time, energyWh)));
+    var mode = held ? InverterModes.grid_only : s.Mode;
     var (ch, dis, imp, exp) = BatteryDpPlanner.Flows(input, mode, s.Bulk, s.TargetSocPct, pv, total, energyWh, fraction);
     return new ReplayQuarter(s.Time, mode, imp, exp, ch, dis, energyWh);
   }

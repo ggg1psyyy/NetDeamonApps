@@ -21,8 +21,7 @@ public static class TopUp
     if (readyBy is not { } t)
       return (nextPvStart(armedAt) ?? armedAt.Date.AddDays(2)).Floor(TimeRange.SlotMinutes);
     // On the quarter grid first, then the next one after arming: 07:10 armed at 07:03 is 07:00 — passed, so tomorrow's.
-    var deadline = (armedAt.Date + t.ToTimeSpan()).Floor(TimeRange.SlotMinutes);
-    return deadline <= armedAt ? deadline.AddDays(1) : deadline;
+    return TimeRange.NextOccurrence(new TimeOnly(t.Hour, t.Minute - t.Minute % TimeRange.SlotMinutes), armedAt);
   }
 
   /// <summary>

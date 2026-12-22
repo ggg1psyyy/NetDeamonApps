@@ -105,6 +105,47 @@ public class DpLoadPricerTests
   }
 
   [Fact]
+  public void AtAnEnforcedMinimum_TheLoadHoldsTheBattery_NotTheFloorsPenaltyAsItsPrice()
+  {
+    // Live snapshot 2026-12-16 12:45 (enforced 25 %, the flat 0.265): at 13:00 the battery is at 26 %, normal ends at the
+    // minimum. 1.7 kW for half an hour took it to 21 % in the pricer — 3.93 €/kWh, the floor's penalty; planning with
+    // the load the DP holds there: the grid's price.
+    var input = ForecastSnapshot.FromBytes(System.IO.File.ReadAllBytes(
+      System.IO.Path.Combine(AppContext.BaseDirectory, "Data", "forecast_snapshot_2026-12-16_1245.json.gz"))).ToInput().WithExtraLoads([]);
+    Assert.True(input.EnforcePreferredSoc);
+    var pricer = new DpLoadPricer(input, new DpOptions());
+    var at = new DateTime(2026, 12, 16, 13, 0, 0);
+    Assert.Equal(InverterModes.normal, pricer.Plan.Slots.Single(s => s.Time == at).Mode);
+    var replay = pricer.Replay([new ExtraLoad { Name = "Warm water", StartTime = at, EndTime = at.AddMinutes(30), PowerW = 1700 }]);
+    float floorWh = input.SocToWh(input.GetEffectiveMinSoC());
+    Assert.All(replay.With, q => Assert.Equal(InverterModes.grid_only, q.Mode));
+    Assert.True(replay.With[^1].EnergyWh >= floorWh);
+    Assert.InRange(replay.CostEur / 0.85f, 0.2f, 0.35f);
+  }
+
+  [Theory]
+  [InlineData(27)]
+  [InlineData(28)]
+  [InlineData(29)]
+  public void AboveAnEnforcedMinimum_OnlyTheLoadCrossesIt_HeldInThatQuarter(int startPct)
+  {
+    // 2–4 % above the minimum the house alone stays over it, 1.7 kW (3.7 % a quarter) doesn't: judged with the load.
+    var input = (ForecastSnapshot.FromBytes(System.IO.File.ReadAllBytes(System.IO.Path.Combine(AppContext.BaseDirectory, "Data",
+      "forecast_snapshot_2026-12-16_1245.json.gz"))) with { StartSocPercent = startPct }).ToInput().WithExtraLoads([]);
+    var pricer = new DpLoadPricer(input, new DpOptions());
+    int floorWh = input.SocToWh(input.GetEffectiveMinSoC()), held = 0;
+    foreach (var s in pricer.Plan.Slots.Skip(1).Take(16).Where(s => s.Mode == InverterModes.normal))
+    {
+      var replay = pricer.Replay([new ExtraLoad { Name = "Warm water", StartTime = s.Time, EndTime = s.Time.AddMinutes(30), PowerW = 1700 }]);
+      Assert.All(replay.With, q => Assert.True(q.EnergyWh >= floorWh - 1, $"{s.Time:HH:mm}: {q.Time:HH:mm} {q.EnergyWh} Wh"));
+      Assert.InRange(replay.CostEur / 0.85f, 0f, 0.45f);
+      held += replay.With.Zip(replay.Without).Count(q => q.First.Mode == InverterModes.grid_only && q.Second.Mode == InverterModes.normal
+        && q.First.EnergyWh > floorWh + input.BatteryCapacityWh / 100);
+    }
+    Assert.True(held > 0, "no quarter where only the load crosses the minimum");
+  }
+
+  [Fact]
   public void Pricer_TheDpsWhileItSteers_ElseTheGreedySimulations()
   {
     var input = DpDeviationTests.Input();

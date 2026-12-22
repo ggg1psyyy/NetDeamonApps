@@ -464,15 +464,15 @@ public class SimulationInput
   public DateTime GetLastRelevantPVTime(DateTime date) =>
     RelevantPVEdge(date, first: false) ?? date.AddDays(2).AddMinutes(-1);
 
-  /// <summary>Copy with other extra loads.</summary>
-  /// <param name="loads">Replaces <see cref="ExtraLoads"/>.</param>
-  /// <returns>The copy.</returns>
   /// <summary>Copy with another PV forecast (Optimal judges a running session on the forecast without the short-term
   /// live correction — HouseEnergy.PvPredictionWh).</summary>
   /// <param name="pv">PV forecast by slot start, Wh.</param>
   public SimulationInput WithPvPrediction(Dictionary<DateTime, int> pv) =>
     Copy(ExtraLoads, ImportPrices, ExportPrices, PublishedPricesUntil, pv: pv);
 
+  /// <summary>Copy with other extra loads.</summary>
+  /// <param name="loads">Replaces <see cref="ExtraLoads"/>.</param>
+  /// <returns>The copy.</returns>
   public SimulationInput WithExtraLoads(List<ExtraLoad> loads) => Copy(loads, ImportPrices, ExportPrices, PublishedPricesUntil);
 
   /// <summary>Copy with another mode running now (the DP plans from the mode it steers, not the greedy plan's).</summary>

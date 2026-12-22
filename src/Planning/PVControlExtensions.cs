@@ -104,13 +104,6 @@ namespace NetDeamon.apps
     /// <returns>The sum.</returns>
     public static int GetSum(this Dictionary<DateTime, int> list, DateTime start = default, DateTime end = default) =>
       list.Where(t => InRange(t.Key, start, end)).Sum(s => s.Value);
-    /// <summary>Mean of the values in a time range, rounded.</summary>
-    /// <param name="list">Values by time.</param>
-    /// <param name="start">Range start (inclusive); default = unbounded.</param>
-    /// <param name="end">Range end (inclusive); default = unbounded.</param>
-    /// <returns>The rounded mean; throws if the range is empty.</returns>
-    public static int GetAverage(this Dictionary<DateTime, int> list, DateTime start = default, DateTime end = default) =>
-      (int)Math.Round(list.Where(t => InRange(t.Key, start, end)).Average(s => s.Value), 0);
     /// <summary>Start of the quarter-hour a time lies in.</summary>
     /// <param name="time">Any time.</param>
     /// <returns>The quarter start; seconds dropped.</returns>

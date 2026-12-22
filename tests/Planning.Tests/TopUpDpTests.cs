@@ -120,6 +120,21 @@ public class TopUpDpTests : TestBase
   }
 
   [Fact]
+  public void TheGoal_FromTheEnforcedMinimum_TheBatteryIsHeldThereUntilTheCheapQuarters()
+  {
+    // From 22 % the house drains the battery to the enforced 20 % by 21:00 and the plan holds it there; the goal's walk
+    // ran on in normal through it, so what two cheap quarters can reach was taken too low (review 2026-12-22).
+    var enforced = Input(armed: true, soc: 22, cheapQuarters: 2, enforced: true);
+    var goal = PlanEvaluation.TopUpGoalOf(enforced, new DpOptions())!.Value;
+    var plan = BatteryDpPlanner.Plan(enforced);
+    double reached = plan.Slots.First(s => s.Time == Deadline).EnergyWh;
+    Assert.InRange(goal.TargetWh, reached - 300, reached + 60);
+    Assert.True(goal.TargetWh > enforced.SocToWh(20) + 1_500, $"{goal.TargetWh} Wh");
+    var absolute = PlanEvaluation.TopUpGoalOf(Input(armed: true, soc: 22, cheapQuarters: 2), new DpOptions())!.Value;
+    Assert.True(goal.TargetWh > absolute.TargetWh + 500, $"{goal.TargetWh} vs {absolute.TargetWh} Wh");
+  }
+
+  [Fact]
   public void TargetAlreadyMet_ThePlanAsWithout()
   {
     var without = BatteryDpPlanner.Plan(Input(armed: false));

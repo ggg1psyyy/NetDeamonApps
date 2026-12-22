@@ -198,23 +198,6 @@ namespace NetDeamon.apps.PVControl
     /// <summary>Most expensive entry of today (now).</summary>
     public PriceTableEntry MostExpensiveToday => TodayByPrice(DateTime.Now).LastOrDefault();
 
-    // ── Charging window search ───────────────────────────────────────────────────────────────
-
-    /// <summary>Cheapest entry not over yet; with a charge need only those starting by its latest charge time.</summary>
-    /// <param name="need">Charge need of the simulation.</param>
-    /// <param name="now">Current time.</param>
-    /// <returns>The entry; default if there is none.</returns>
-    public PriceTableEntry GetBestChargeWindow(NeedToChargeResult need, DateTime now)
-    {
-      // Only entries not over yet: with an hour's four equal quarters, an elapsed one would win
-      // the price tie and the caller's "now in window" check would fail for the rest of the hour.
-      var upcoming = _entries.Where(p => p.EndTime > now)
-                             .OrderBy(p => p.StartTime).ToList();
-      if (need.NeedToCharge)
-        return upcoming.Where(p => p.StartTime <= need.LatestChargeTime).OrderBy(p => p.Price).FirstOrDefault();
-      return upcoming.OrderBy(p => p.Price).FirstOrDefault();
-    }
-
     // ── Local maxima ─────────────────────────────────────────────────────────────────────────
 
     /// <summary>Entries priced higher than both neighbours (price peaks).</summary>

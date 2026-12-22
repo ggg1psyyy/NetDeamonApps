@@ -818,7 +818,7 @@ public static class EnergySimulator
     {
       // Choose the search window for the cheapest charge quarters.
       //
-      // Two problems with always using deadline-constrained GetBestChargeWindow:
+      // Two problems with always bounding it by LatestChargeTime:
       //   1. LatestChargeTime collapses to "now" when the base SoC first touches the floor
       //      → only the current (expensive) quarter is eligible → premature force_charge.
       //   2. A fully unconstrained search finds a global price minimum that could be tomorrow
@@ -833,7 +833,7 @@ public static class EnergySimulator
       // as the bound is too narrow: it excludes cheap afternoon solar-surplus hours like 14:00
       // that arrive while PV is already running today. In that case LatestChargeTime safely
       // extends to tomorrow early morning — it won't reach tomorrow afternoon (where PV would
-      // handle it for free), so GetBestChargeWindow is the right bound.
+      // handle it for free), so it is the right bound.
       int floorSoc = input.GetEffectiveMinSoC();
       var pvTakeover = PvTakeoverAfter(now, baseFutureSoC.Keys, input);
 

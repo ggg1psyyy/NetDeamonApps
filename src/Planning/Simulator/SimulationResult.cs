@@ -130,23 +130,17 @@ public class SimulationResult : IReadOnlyList<SimulationSlot>
 
   /// <summary>Slots importing more energy than the baseline (by energy, not by mode).</summary>
   /// <param name="baseline">Same input without the load in question.</param>
-  /// <returns>Slot starts.</returns>
-  private IEnumerable<DateTime> NewGridSlotsVs(SimulationResult baseline)
+  private IEnumerable<SimulationSlot> NewGridSlotsVs(SimulationResult baseline)
   {
     var baseImportWh = baseline.Slots.ToDictionary(s => s.Time, s => s.GridImportWh);
-    return Slots.Where(s => s.GridImportWh > baseImportWh.GetValueOrDefault(s.Time, 0)).Select(s => s.Time);
+    return Slots.Where(s => s.GridImportWh > baseImportWh.GetValueOrDefault(s.Time, 0));
   }
 
   /// <summary>Whether the load raises a slot's import above <see cref="SimulationInput.MaxGridImportW"/> (a slot already over it without the load counts only if the load adds to it).</summary>
   /// <param name="baseline">Same input without the load in question.</param>
   /// <returns>False without a limit.</returns>
-  public bool ExceedsImportCapVs(SimulationResult baseline)
-  {
-    if (_input.MaxGridImportW <= 0) return false;
-    var baseImportWh = baseline.Slots.ToDictionary(s => s.Time, s => s.GridImportWh);
-    return Slots.Any(s => s.GridImportWh > baseImportWh.GetValueOrDefault(s.Time, 0)
-                          && Energy.SlotW(s.GridImportWh) > _input.MaxGridImportW * _input.SlotFraction(s.Time) + 1);
-  }
+  public bool ExceedsImportCapVs(SimulationResult baseline) => _input.MaxGridImportW > 0
+    && NewGridSlotsVs(baseline).Any(s => Energy.SlotW(s.GridImportWh) > _input.MaxGridImportW * _input.SlotFraction(s.Time) + 1);
 
   /// <summary>
   /// Battery power the import cap leaves a grid charge in the plan between two times: the lowest of the
@@ -180,7 +174,7 @@ public class SimulationResult : IReadOnlyList<SimulationSlot>
   /// <param name="baseline">Same input without the load in question.</param>
   /// <returns>True also if there is no extra import; false for a slot without price.</returns>
   public bool IsGridCheapVs(SimulationResult baseline)
-    => NewGridSlotsVs(baseline).All(t => _input.TryGetPaidPrice(t, out float p) && p <= _input.ForceChargeMaxPrice);
+    => NewGridSlotsVs(baseline).All(s => _input.TryGetPaidPrice(s.Time, out float p) && p <= _input.ForceChargeMaxPrice);
 
   /// <summary>
   /// Extra grid cost vs the baseline: import cost − export earnings over the horizon (lost export

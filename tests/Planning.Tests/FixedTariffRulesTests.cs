@@ -69,6 +69,24 @@ public class FixedTariffRulesTests
     Assert.All(plan.Slots, s => Assert.True(s.EnergyWh >= floorWh - 1, $"{s.Time:HH:mm} {s.EnergyWh} Wh"));
   }
 
+  [Theory]
+  [InlineData("2026-11-04_1200", 24, true)]    // PV 260 over load 168: normal charges, but starts under the minimum
+  [InlineData("2026-11-05_1145", 24, true)]    // strong PV
+  [InlineData("2026-11-17_1800", 24, true)]    // the hold of the night ends in the morning's PV
+  [InlineData("2026-11-17_1800", 24, false)]
+  [InlineData("2026-11-03_1230", 25, true)]    // PV 79 under load 175, at the minimum
+  public void Enforced_AtTheMinimumWithPv_HeldNotChargedFromTheGrid(string name, int startPct, bool fixedTariff)
+  {
+    // Review 2026-12-22: under the minimum a quarter with a PV surplus offered no hold (normal ends above it), and with
+    // weak PV under the market tariff none either (HoldAllowed) — normal costs the floor's penalty there, so the plan
+    // bought the last percent from the grid while PV was about to deliver it. A hold keeps the surplus too.
+    var input = (Snap(name) with { EnforcePreferredSoc = true, PreferredMinSocPercent = 25, StartSocPercent = startPct }).ToInput();
+    var plan = BatteryDpPlanner.Plan(fixedTariff ? AtFair(input) : input);
+    Assert.DoesNotContain(plan.Slots.Take(80), s => s.Mode == InverterModes.force_charge);
+    Assert.Equal(InverterModes.grid_only, plan.Slots[0].Mode);
+    Assert.Equal(0, plan.Cost.FloorPenalty, 3);
+  }
+
   [Fact]
   public void Fixed_Enforced_HoldsOnlyAtTheFloor_NormalDownToItThenHeld()
   {

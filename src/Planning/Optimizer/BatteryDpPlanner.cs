@@ -344,6 +344,7 @@ public static class PlanEvaluation
     if (input.TopUpDeadline is not { } d || d <= start) return null;
     var deadline = d > end ? end : d;
     int energy = input.SocToWh(input.StartSocPercent);
+    int floorWh = input.SocToWh(input.GetEffectiveMinSoC());   // held there, not run through (as the plan): the goal was too low
     for (var t = start; t < deadline; t = t.AddMinutes(TimeRange.SlotMinutes))
     {
       var (pv, load, extra) = input.SlotEnergyWh(t);
@@ -356,7 +357,7 @@ public static class PlanEvaluation
           var c = BatteryDpPlanner.Flows(input, InverterModes.force_charge, bulk, 100, pv, load + extra, energy, fraction);
           if (c.ch - c.dis > ch - dis) (ch, dis) = (c.ch, c.dis);
         }
-      energy = input.NextEnergyWh(energy, ch, dis);
+      energy = Math.Max(input.NextEnergyWh(energy, ch, dis), Math.Min(energy, floorWh));
     }
     int target = Math.Min(input.SocToWh(Math.Min(100, input.ForceChargeTargetSocPercent)), energy - (int)Math.Ceiling(BatteryDpPlanner.WhPerState(input, o)));
     return target > 0 ? new TopUpGoal(deadline, target) : null;
@@ -381,8 +382,8 @@ public static class PlanEvaluation
 }
 
 /// <summary>
-/// Global battery plan by dynamic programming (shadow: computed and published next to the greedy simulation, never
-/// steering). States: the battery's energy on a grid of <see cref="DpOptions.StatesPerPercent"/> per %; per quarter
+/// Global battery plan by dynamic programming (it steers while select.pv_control_planner is dp, else it is computed and
+/// published next to the greedy simulation). States: the battery's energy on a grid of <see cref="DpOptions.StatesPerPercent"/> per %; per quarter
 /// the actions normal, feedin_priority, grid_only and grid charges to targets every <see cref="DpOptions.ChargeStepPct"/> % on the VPP and
 /// the bulk path. Each transition's flows come from the simulation's own <see cref="EnergySimulator.ComputeEnergyFlows"/>
 /// (same limits, efficiency, import cap); a quarter with a load that never draws the battery holds it as the simulation
@@ -470,7 +471,7 @@ public static class BatteryDpPlanner
     {
       var (pv, load, extra) = energies[i];
       heldAt[i] = input.BatteryHeldForLoad(times[i], pv, load + extra);
-      actionsAt[i] = Actions(input, o, heldAt[i], holdOks[i] || floorOnly[i]);   // at the floor below (per energy)
+      actionsAt[i] = Actions(input, o, heldAt[i], holdOks[i] || input.EnforcePreferredSoc);   // at the floor below (per energy)
     }
     // The best action of quarter i at an energy and its rest cost, per layer — the backward pass at each state's energy,
     // the forward pass at the exact energy (review 2026-12-18: the forward pass took the nearest state's policy, and an
@@ -594,7 +595,7 @@ public static class BatteryDpPlanner
         bool bulk = input.CurrentMode is { Mode: InverterModes.force_charge, Bulk: true };
         Action? best = null;
         float bestRest = float.MaxValue;
-        var actions0 = Actions(input, o, input.BatteryHeldForLoad(times[0], pv0, load0 + extra0), holdOks[0] || floorOnly[0]);
+        var actions0 = Actions(input, o, input.BatteryHeldForLoad(times[0], pv0, load0 + extra0), holdOks[0] || input.EnforcePreferredSoc);
         var normalFlows0 = Flows(input, actions0[0], pv0, load0 + extra0, startEnergy, fractions[0]);
         bool holdOk = HoldHere(input, times[0], startEnergy, holdOks[0], floorOnly[0]);
         foreach (var a in actions0)
@@ -602,9 +603,7 @@ public static class BatteryDpPlanner
           if (a.Mode != InverterModes.force_charge || a.Bulk != bulk || a.TargetSocPct <= input.WhToSoc(startEnergy)) continue;
           var flows = Flows(input, a, pv0, load0 + extra0, startEnergy, fractions[0]);
           if (!holdOk && StoresUnderOnePercent(input, flows.ch, fractions[0])) continue;
-          int next = input.NextEnergyWh(startEnergy, flows.ch, flows.dis);
-          float rest = StepCost(input, o, times[0], a, flows, next, PenaltyOf(input, o, startEnergy, a.Mode, times[0]), normalFlows0)
-            + RestAt(0, a, next);
+          float rest = CostFrom(input, o, times[0], a, flows, startEnergy, normalFlows0, (act, e) => RestAt(0, act, e));
           if (rest < bestRest - DpOptions.TieEur) (best, bestRest) = (a, rest);
         }
         if (best is { } charge)
@@ -655,18 +654,13 @@ public static class BatteryDpPlanner
     var keep = new Action(current, false, 0);
     bool held = input.BatteryHeldForLoad(time, pv, totalLoad);
     bool floorOnly = HoldOnlyAtFloor(input, time);
-    var actions = Actions(input, o, held, HoldAllowed(input, time) || floorOnly);
+    var actions = Actions(input, o, held, HoldAllowed(input, time) || input.EnforcePreferredSoc);
     if (!actions.Contains(keep))
       return planned;
     var normalFlows = Flows(input, actions[0], pv, totalLoad, energy, fraction);
     if (keep.Mode == InverterModes.grid_only && !held && !HoldHere(input, time, energy, HoldAllowed(input, time), floorOnly))
       return planned;
-    float Rest(Action a)
-    {
-      var flows = Flows(input, a, pv, totalLoad, energy, fraction);
-      int next = input.NextEnergyWh(energy, flows.ch, flows.dis);
-      return StepCost(input, o, time, a, flows, next, PenaltyOf(input, o, energy, a.Mode, time), normalFlows) + restValue(a, next);
-    }
+    float Rest(Action a) => CostFrom(input, o, time, a, Flows(input, a, pv, totalLoad, energy, fraction), energy, normalFlows, restValue);
     return Rest(keep) <= Rest(planned) + o.KeepModeEur ? keep : planned;
   }
 
@@ -693,6 +687,15 @@ public static class BatteryDpPlanner
   {
     var (band, floor) = PlanEvaluation.Penalty(input, Soc.FromWhExact(energyWh, input.BatteryCapacityWh), o, mode, time);
     return band + floor;
+  }
+
+  /// <summary>An action's cost from an exact energy on, €: its quarter (<see cref="StepCost"/>) and the rest of the plan —
+  /// what the charge-now pick and the keep-mode hysteresis compare.</summary>
+  private static float CostFrom(SimulationInput input, DpOptions o, DateTime time, Action a, (int ch, int dis, int imp, int exp) flows,
+    int energyWh, (int ch, int dis, int imp, int exp) normalFlows, Func<Action, int, float> restValue)
+  {
+    int next = input.NextEnergyWh(energyWh, flows.ch, flows.dis);
+    return StepCost(input, o, time, a, flows, next, PenaltyOf(input, o, energyWh, a.Mode, time), normalFlows) + restValue(a, next);
   }
 
   /// <summary>
@@ -794,10 +797,11 @@ public static class BatteryDpPlanner
     input.EnforcePreferredSoc && input.FixedImportUntilEnd(slot, HorizonEnd(input));
 
   /// <summary>
-  /// Whether a hold (and a charge storing under 1 %) is allowed at an energy: where a hold may only keep the floor
-  /// (<see cref="HoldOnlyAtFloor"/>) only if normal would cross it, elsewhere the quarter's rule
-  /// (<see cref="HoldAllowed(SimulationInput, DateTime)"/>) — one predicate for the backward pass, the charge-now pick and
-  /// the keep-mode hysteresis (review 2026-12-18: written three times).
+  /// Whether a hold (and a charge storing under 1 %) is allowed at an energy: at an enforced minimum normal would cross
+  /// always — it is what keeps it; without it the plan's only way was a grid charge, with weak PV under the market tariff
+  /// too (review 2026-12-22) —, elsewhere the quarter's rule (<see cref="HoldAllowed(SimulationInput, DateTime)"/>), unless a
+  /// hold may only keep the floor (<see cref="HoldOnlyAtFloor"/>). One predicate for the backward pass, the charge-now pick
+  /// and the keep-mode hysteresis (review 2026-12-18: written three times).
   /// </summary>
   /// <param name="input">Simulation input.</param>
   /// <param name="slot">Start of the quarter.</param>
@@ -807,10 +811,12 @@ public static class BatteryDpPlanner
   /// <param name="quarterFlows">Normal's whole-quarter flows when the caller has them (<see cref="NormalCrossesFloor"/>).</param>
   internal static bool HoldHere(SimulationInput input, DateTime slot, int energyWh, bool holdAllowed, bool floorOnly,
     (int Charge, int Discharge, int Import, int Export)? quarterFlows = null) =>
-    floorOnly ? NormalCrossesFloor(input, slot, energyWh, quarterFlows) : holdAllowed;
+    (holdAllowed && !floorOnly) || (input.EnforcePreferredSoc && NormalCrossesFloor(input, slot, energyWh, quarterFlows));
 
   /// <summary>
-  /// Whether normal would end the quarter under the effective floor (<see cref="SimulationInput.GetEffectiveMinSoC"/>),
+  /// Whether normal would be under the effective floor (<see cref="SimulationInput.GetEffectiveMinSoC"/>) at the quarter's
+  /// start or end — under it with a PV surplus too: normal is what the floor's penalty counts, and with no hold offered
+  /// the plan bought the last percent from the grid while PV was filling it (review 2026-12-22) —
   /// judged on the whole quarter's forecast (<see cref="SimulationInput.QuarterEnergyWh"/>) from the energy given — also
   /// in the running quarter, never on its rest: the minute's replans judged the rest, at :00 the quarter's load crossed
   /// the floor (hold), 6–7 minutes in the rest's didn't (normal), and again every quarter while ~1 % above the floor was
@@ -825,7 +831,7 @@ public static class BatteryDpPlanner
     (int Charge, int Discharge, int Import, int Export)? quarterFlows = null)
   {
     var (ch, dis, _, _) = quarterFlows ?? QuarterNormalFlows(input, slot, energyWh);
-    return input.NextEnergyWh(energyWh, ch, dis) < input.SocToWh(input.GetEffectiveMinSoC());
+    return Math.Min(energyWh, input.NextEnergyWh(energyWh, ch, dis)) < input.SocToWh(input.GetEffectiveMinSoC());
   }
 
   private static (int ch, int dis, int imp, int exp) QuarterNormalFlows(SimulationInput input, DateTime slot, int energyWh)

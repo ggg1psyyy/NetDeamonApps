@@ -132,7 +132,6 @@ namespace NetDeamon.apps.PVControl
     }
   }
 
-  /// <summary>A snapshot of the house.</summary>
   /// <summary>An inverter command: mode, reason and the two modifiers.</summary>
   /// <param name="mode">Inverter mode.</param>
   /// <param name="modeReason">Why this mode.</param>
