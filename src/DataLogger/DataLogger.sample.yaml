@@ -19,14 +19,7 @@ PVControl.DataLoggerConfig:
   # importcost / exportearnings: € in the period (increase of PVControl's cost counters).
   ImportCostEntity: sensor.pv_control_sum_import_cost_brutto
   ExportEarningsEntity: sensor.pv_control_sum_export_earnings_brutto
-  # How to determine which entity's value to log as priceenergyexport, checked in order:
-  #   1. PriceEnergyExportSameAsImport: true -> reuse the resolved import price entity
-  #   2. PriceEnergyExportFixed: true        -> PriceEnergyExportFixedEntity or PriceEnergyExportFixedValue
-  #   3. otherwise                           -> first available entity in PriceEnergyExportEntities
-  PriceEnergyExportSameAsImport: false
-  PriceEnergyExportFixed: false
-  # PriceEnergyExportFixedEntity: sensor.some_fixed_feedin_tariff
-  # PriceEnergyExportFixedValue: 0.05
+  # priceenergyexport: the first of these with a value.
   # PVControl's own feed-in price (€/kWh). Until 2026-06 this column held the OeMAG monthly
   # market price in ct/kWh (sensor.oemag_marktpreis, no longer available in HA).
   PriceEnergyExportEntities:

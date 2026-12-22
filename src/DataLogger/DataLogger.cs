@@ -49,23 +49,13 @@ namespace PVControl
       }
     }
 
-    /// <summary>How to determine which entity's value to log as priceenergyexport, checked in order:
-    /// 1. PriceEnergyExportSameAsImport: true -> reuse the resolved PriceEnergyImportEntity
-    /// 2. PriceEnergyExportFixed: true        -> PriceEnergyExportFixedEntity (falls back to
-    ///    PriceEnergyExportFixedValue in PopulateDB if the entity has no value)
-    /// 3. otherwise                           -> first available entity in PriceEnergyExportEntities</summary>
-    public bool PriceEnergyExportSameAsImport { get; set; }
-    public bool PriceEnergyExportFixed { get; set; }
-    public Entity? PriceEnergyExportFixedEntity { get; set; }
-    public float PriceEnergyExportFixedValue { get; set; }
+    /// <summary>The feed-in price, €/kWh — column <c>priceenergyexport</c>: the first of these with a value.</summary>
     public List<Entity>? PriceEnergyExportEntities { get; set; }
 
     public Entity? PriceEnergyExportEntity
     {
       get
       {
-        if (PriceEnergyExportSameAsImport) return PriceEnergyImportEntity;
-        if (PriceEnergyExportFixed) return PriceEnergyExportFixedEntity;
         if (PriceEnergyExportEntities is null) return null;
         foreach (var entity in PriceEnergyExportEntities)
           if (HaState.Number(entity.State) is not null)
@@ -219,8 +209,7 @@ namespace PVControl
       // failure, not "not configured", and the price column would silently stay empty.
       if (_config.PriceEnergyImportEntities is { Count: > 0 } imports && _config.PriceEnergyImportEntity is null)
         _logger.LogWarning("DataLogger: none of the import price entities has a value: {ids}", string.Join(", ", imports.Select(e => e.EntityId)));
-      if (!_config.PriceEnergyExportSameAsImport && !_config.PriceEnergyExportFixed
-          && _config.PriceEnergyExportEntities is { Count: > 0 } exports && _config.PriceEnergyExportEntity is null)
+      if (_config.PriceEnergyExportEntities is { Count: > 0 } exports && _config.PriceEnergyExportEntity is null)
         _logger.LogWarning("DataLogger: none of the export price entities has a value: {ids}", string.Join(", ", exports.Select(e => e.EntityId)));
 
       foreach (var (name, entity) in entities)
@@ -408,8 +397,7 @@ namespace PVControl
         int? humidity = (int?)GetFloatTaskResult(averageTasks, _config.HumidityEntity);
         int? batterySoC = (int?)GetFloatTaskResult(averageTasks, _config.BatterySoCEntity);
         float? priceEnergyImport = GetFloatTaskResult(averageTasks, _config.PriceEnergyImportEntity);
-        float? priceEnergyExport = GetFloatTaskResult(averageTasks, _config.PriceEnergyExportEntity)
-          ?? (_config.PriceEnergyExportFixed ? _config.PriceEnergyExportFixedValue : null);
+        float? priceEnergyExport = GetFloatTaskResult(averageTasks, _config.PriceEnergyExportEntity);
         float? priceImportPaid = GetFloatTaskResult(averageTasks, _config.PriceImportPaidEntity);
         float? importCost = GetFloatTaskResult(averageTasks, _config.ImportCostEntity);
         float? exportEarnings = GetFloatTaskResult(averageTasks, _config.ExportEarningsEntity);
