@@ -625,14 +625,46 @@ public class RetiredEntitiesTests
 /// <c>description:</c>. The package and the dashboard card aren't edited there and may keep comments.</summary>
 public class HaFilesTests
 {
-  [Fact]
-  public void AutomationsAndScripts_HaveNoYamlComments()
+  /// <summary>The repository's folder (the tests run from their output folder below it).</summary>
+  private static string Root()
   {
     var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
     while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA")))
       dir = dir.Parent;
     Assert.NotNull(dir);
-    var edited = System.IO.Directory.GetFiles(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA"), "*.yaml")
+    return dir.FullName;
+  }
+
+  /// <summary>PVControl's HA files (paths).</summary>
+  private static string[] HaFiles() => System.IO.Directory.GetFiles(System.IO.Path.Combine(Root(), "src", "PVControl", "HA"), "*.yaml");
+
+  /// <summary>One of PVControl's HA files (its text).</summary>
+  private static string HaFile(string name) => System.IO.File.ReadAllText(System.IO.Path.Combine(Root(), "src", "PVControl", "HA", name));
+
+  [Fact]
+  public void InverterSync_OneReapplyAtATime_AndInSyncClearsTheBlock()
+  {
+    // Live 2026-12-22: two HA restarts, several entities back at the same second -> 3 re-applies at once, 5 in all; the
+    // flag stayed on for 93 min although the inverter was in sync 3 s later (review 2026-12-22). The templates themselves
+    // were rendered against the live HA; here only that the pieces stay in place.
+    var sync = HaFile("InverterSync.yaml");
+    // judged when a queued run starts: the variables are an action, not the automation's own (rendered at the trigger)
+    Assert.DoesNotContain("\nvariables:", sync.ReplaceLineEndings("\n"));
+    Assert.StartsWith("actions:\n  - variables:\n", sync.ReplaceLineEndings("\n")[sync.ReplaceLineEndings("\n").IndexOf("actions:\n", StringComparison.Ordinal)..]);
+    // a re-apply gets 30 s to show in the in-sync sensor before the next one
+    Assert.Contains("fell_back: \"{{ command_ok and seq == applied_seq and applied_age_s > 30 and ", sync);
+    Assert.True(sync.IndexOf("applied_age_s: >-", StringComparison.Ordinal) < sync.IndexOf("fell_back:", StringComparison.Ordinal));
+    // 10 min in sync clear the count and the flag, also the flag alone
+    var settled = sync[sync.IndexOf("settled: >-", StringComparison.Ordinal)..sync.IndexOf("- choose:", StringComparison.Ordinal)];
+    Assert.Contains("int(0) > 0 or is_state('input_boolean.pv_control_inverter_sync_blocked', 'on')", settled);
+    Assert.Contains("input_number.set_value", settled);
+    Assert.Contains("input_boolean.turn_off", settled);
+  }
+
+  [Fact]
+  public void AutomationsAndScripts_HaveNoYamlComments()
+  {
+    var edited = HaFiles()
       .Select(f => (File: System.IO.Path.GetFileName(f), Lines: System.IO.File.ReadAllLines(f)))
       .Where(f => f.Lines.Any(l => l.StartsWith("alias:")))
       .ToList();
@@ -651,12 +683,7 @@ public class HaFilesTests
     // Which mode runs as VPP and which as a mode-8 loop is written three times (the script applies it, the sync
     // refreshes it, the in-sync sensor checks it); a mode changed in one only flips the sync (live 2026-11-20: grid_only
     // moved from VPP push 0 — PV curtailed to the house load — to the loop "Enabled No Discharge").
-    var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
-    while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA")))
-      dir = dir.Parent;
-    Assert.NotNull(dir);
-    string Read(string f) => System.IO.File.ReadAllText(System.IO.Path.Combine(dir!.FullName, "src", "PVControl", "HA", f));
-    var (apply, helpers, sync) = (Read("ApplyMode.yaml"), Read("InverterHelpers.yaml"), Read("InverterSync.yaml"));
+    var (apply, helpers, sync) = (HaFile("ApplyMode.yaml"), HaFile("InverterHelpers.yaml"), HaFile("InverterSync.yaml"));
     const string vppModes = "(mode in ['force_charge', 'force_charge_grid_only', 'force_discharge'] or (mode == 'grid_only' and not export_allowed))";
     Assert.All(new[] { apply, helpers, sync }, f => Assert.Contains(vppModes, f));
     const string loop = "'Enabled No Discharge' if mode == 'grid_only' and export_allowed else ('Negative Injection Price' if not export_allowed else 'Enabled Feedin Priority' if mode == 'feedin_priority' or not charge_enabled else 'Disabled') if mode in ['normal', 'feedin_priority'] else 'Disabled'";
@@ -690,13 +717,8 @@ public class HaFilesTests
   {
     // The parked import limit (MaxShaveLimitW) is written as a number in the HA files too: where the attribute is missing
     // they must park at the same value (review 2026-12-18: fallback numbers repeated).
-    var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
-    while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA")))
-      dir = dir.Parent;
-    Assert.NotNull(dir);
-    string Read(string f) => System.IO.File.ReadAllText(System.IO.Path.Combine(dir!.FullName, "src", "PVControl", "HA", f));
-    Assert.Contains($"'import_limit_w') | int({ImportCapGuard.MaxShaveLimitW})", Read("ApplyMode.yaml"));
-    Assert.Contains($"c if c > 0 else {ImportCapGuard.MaxShaveLimitW}", Read("ImportLimit.yaml"));
+    Assert.Contains($"'import_limit_w') | int({ImportCapGuard.MaxShaveLimitW})", HaFile("ApplyMode.yaml"));
+    Assert.Contains($"c if c > 0 else {ImportCapGuard.MaxShaveLimitW}", HaFile("ImportLimit.yaml"));
   }
 
   [Fact]
@@ -704,11 +726,7 @@ public class HaFilesTests
   {
     // solax-modbus 2026.12.01: "Enabled No Discharge" (grid_only) adds number.solax_remotecontrol_push_mode_power_8_9
     // to its result as a charge bias; a leftover −8000 W (live 2026-12-09) would have charged the battery from the grid.
-    var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
-    while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA")))
-      dir = dir.Parent;
-    Assert.NotNull(dir);
-    var apply = System.IO.File.ReadAllText(System.IO.Path.Combine(dir!.FullName, "src", "PVControl", "HA", "ApplyMode.yaml"));
+    var apply = HaFile("ApplyMode.yaml");
     int loopStart = apply.IndexOf("value_template: \"{{ loop != 'Disabled' }}\"", StringComparison.Ordinal);
     int trigger = apply.IndexOf("entity_id: button.solax_powercontrolmode8_trigger", StringComparison.Ordinal);
     int bias = apply.IndexOf("entity_id: number.solax_remotecontrol_push_mode_power_8_9\n", StringComparison.Ordinal);
@@ -737,12 +755,8 @@ public class HaFilesTests
   {
     // A PVControl price sensor is unknown when there is no valid price (PVControlCommon.UnknownState); `| float(0)`
     // would turn that into a price of 0 (the mode notification: "Price: 0.0 €/kWh"). Check with is_number instead.
-    var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
-    while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA")))
-      dir = dir.Parent;
-    Assert.NotNull(dir);
     var price = new System.Text.RegularExpressions.Regex(@"pv_control_current_\w*price\w*[""']?\s*\)?\s*\|\s*float\(0\)");
-    foreach (var f in System.IO.Directory.GetFiles(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA"), "*.yaml"))
+    foreach (var f in HaFiles())
     {
       var lines = System.IO.File.ReadAllLines(f);
       int i = Array.FindIndex(lines, l => price.IsMatch(l));
@@ -755,13 +769,8 @@ public class HaFilesTests
   [Fact]
   public void BatteryShaving_TheLimitAutomation_TheShortRunTime_AndTheLoopLimit()
   {
-    var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
-    while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src", "PVControl", "HA")))
-      dir = dir.Parent;
-    Assert.NotNull(dir);
-    string Read(params string[] p) => System.IO.File.ReadAllText(System.IO.Path.Combine(new[] { dir!.FullName }.Concat(p).ToArray()));
-    var (limit, apply, sync, deploy) = (Read("src", "PVControl", "HA", "ImportLimit.yaml"), Read("src", "PVControl", "HA", "ApplyMode.yaml"),
-      Read("src", "PVControl", "HA", "InverterSync.yaml"), Read("deploy", "deploy.py"));
+    var (limit, apply, sync, deploy) = (HaFile("ImportLimit.yaml"), HaFile("ApplyMode.yaml"),
+      HaFile("InverterSync.yaml"), System.IO.File.ReadAllText(System.IO.Path.Combine(Root(), "deploy", "deploy.py")));
     // the automation is deployed, writes the loops' limit from import_limit_w, only while a loop runs, the cap when PV Control is stale
     Assert.Contains("'1793042000003': 'ImportLimit.yaml'", deploy);
     Assert.Contains("attribute: import_limit_w", limit);

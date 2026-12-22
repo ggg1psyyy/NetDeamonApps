@@ -72,7 +72,7 @@ Each app consists of:
 
 ## Home Assistant config
 
-The live HA config is mounted locally (path, add-on slug, deploy steps and other machine details: `CLAUDE.local.md`, not committed — identifying details like addresses never go into committed files). **Read-only by default:** writing, deploying or deleting anything there, and restarting HA or add-ons, only with the user's explicit permission for that action. `src/PVControl/HA/` holds the PVControl automations (`python deploy/deploy.py ha` merges them; dry run without `--write`) (compare them with the live ones before changing them).
+The live HA config is mounted locally (path, add-on slug, deploy steps and other machine details: `CLAUDE.local.md`, not committed — identifying details like addresses never go into committed files). **Read-only by default:** writing, deploying or deleting anything there that isn't from this repo, and restarting HA or add-ons, only with the user's explicit permission for that action, every time. The HA files of this repo (`src/PVControl/HA/`) may be deployed without asking (the user, 2026-12-22). `src/PVControl/HA/` holds the PVControl automations (`python deploy/deploy.py ha` merges them; dry run without `--write`) (compare them with the live ones before changing them).
 
 ## Follow-ups (remind the user when due)
 

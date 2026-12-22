@@ -1028,7 +1028,12 @@ fallback (re-applied at most 5 times per version, then blocked, notified, health
 after 10 min in sync — 2026-11-24 09:26 it blocked after two tries, retries from 06:49 and 07:31 of the same
 version still counted, and three trigger entities back from the Solax restart at the same second (09:26:13) queued three
 runs at once — the first re-apply already took; at once instead of after 10 min would let an inverter that keeps
-falling back retry forever). The
+falling back retry forever). 2026-12-22 two HA restarts within 5 min used up the five again (three at 09:08:41, two at
+09:13): the inverter was in sync 3 s after the last one, but only a new version cleared the flag — 93 min of false
+alarm in which a real fallback wouldn't have been corrected. Each return of the Solax entities did this (3–4 at once on
+2026-12-12, -13, -14 and -19 too): an automation's own `variables:` are rendered at the trigger, so the queued runs all judged
+the state before the first re-apply. Now they are the first action (rendered when the run starts), a re-apply gets 30 s
+to show in the in-sync sensor before the next, and 10 min in sync clear the flag with the count. The
 writes go through the integration's `*_direct` entities, not its autorepeat loops (solax-modbus
 2026.10.1 broke those, issue #2394). PVControl stays manufacturer-independent: it publishes the
 command and reads the in-sync feedback; the register writes live in HA. The command is the
