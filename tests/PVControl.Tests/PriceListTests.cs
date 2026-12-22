@@ -402,6 +402,20 @@ public class PriceListTests
   }
 
   [Fact]
+  public void PublishedEnd_TheMarketsEnd_AlsoUnderTheFixedTariff()
+  {
+    // Live 2026-12-17…22: "published" and the advisor's "decided" from midnight on — the fixed list always reaches the end of
+    // tomorrow. That it's what the plan gets (SimulationInput.PublishedPricesUntil) isn't unit tested: HouseEnergy reads live HA.
+    var market = PriceList.Quarters(Day, Day.AddDays(1), 0.2f);   // 10:00: tomorrow not published yet
+    var paid = PriceManager.FixedSlots(market, Day, 0.14125f);
+    Assert.Equal(Day.AddDays(2), paid.End);
+    Assert.Equal(Day.AddDays(1), PriceManager.PublishedEnd(market, paid));
+    Assert.Equal(Day.AddDays(2), PriceManager.PublishedEnd(PriceList.Quarters(Day, Day.AddDays(2), 0.2f), paid));
+    Assert.Equal(Day.AddDays(2), PriceManager.PublishedEnd(new PriceList(), paid));   // no market price at all: the fixed one
+    Assert.Null(PriceManager.PublishedEnd(new PriceList(), new PriceList()));
+  }
+
+  [Fact]
   public void FixedSlots_MarketTodayAndTomorrow_TheSameQuarters()
   {
     var market = PriceList.Quarters(Day, Day.AddDays(2), 0.2f);

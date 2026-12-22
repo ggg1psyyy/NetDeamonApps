@@ -510,7 +510,7 @@ namespace NetDeamon.apps.PVControl
         ExportPrices = Prices.ExportPricesForPlanning(now.Date.AddDays(2), -PVCC_Config.EstimatedPricePremium),
         // Under the fixed tariff a charge or a hold can't pay and no preferred reserve is kept (unless enforced).
         FixedImportPeriods = importPlan.Fixed,
-        PublishedPricesUntil = Prices.PriceListImport.End,
+        PublishedPricesUntil = Prices.PublishedUntil,
         LoadPredictionWh = Prediction_Load.TodayAndTomorrow,
         PVPredictionWh = PvPredictionWh(now),
         ExtraLoads = extraLoads ?? [],

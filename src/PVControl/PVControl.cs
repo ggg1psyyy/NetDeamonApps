@@ -584,7 +584,7 @@ namespace NetDeamon.apps.PVControl
     private async Task PublishPricePublicationAsync(DateTime now)
     {
       if (_pricePublicationEntity is null) return;
-      var until = _house.Prices.PriceListImport.End;
+      var until = _house.Prices.PublishedUntil;
       bool changed = _pricePublication.Observe(now, until);
       if (changed)
         PVCC_Logger.LogInformation("Tomorrow's prices published (in PVControl's price list at {Time:HH:mm:ss})", now);

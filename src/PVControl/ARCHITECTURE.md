@@ -896,7 +896,10 @@ never below 0 (negative-price handling only follows published prices), with a ri
 02:00 (0.3202, 3.9 % cheaper); with the premium the published slot wins.
 `SimulationInput.PublishedPricesUntil` keeps the real end: the EV session planner
 (`PriceHorizonEnd`) doesn't commit to estimated prices, and the health check reads the published
-lists directly.
+lists directly. It's the market list's end whatever the tariff (`PriceManager.PublishedEnd`): the fixed tariff's own list
+covers today and tomorrow always (since 2026-11-17), so with its end everything counted as published — the tariff
+advisor said `decided` on today's prices × 1.05 from 13:00 instead of `pending` until the real ones came (13:15–14:00),
+`sensor.pv_control_price_publication` `published` all day (review 2026-12-22; the advice was the same every day).
 
 `sensor.pv_control_price_publication` records when tomorrow's prices first show up
 (`PricePublicationTracker`, last 14 days): HA's recorder drops the price sensors' attributes

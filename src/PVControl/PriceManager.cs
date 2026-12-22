@@ -115,6 +115,17 @@ namespace NetDeamon.apps.PVControl
       }
     }
 
+    /// <summary>How far the prices are published (<see cref="PublishedEnd"/> of the market and the tariff in force).</summary>
+    public System.DateTime? PublishedUntil => PublishedEnd(PriceListNetto, PriceListImport);
+
+    /// <summary>The end of the published prices: the market list's, whatever the tariff — a fixed price covers tomorrow
+    /// before anything is published (<see cref="FixedSlots"/>), so under it its own end said "published" all day: the
+    /// tariff advisor decided on estimates, never "pending" (review 2026-12-22). Without any market price the tariff's own
+    /// list (a fixed price is known, and the loads are then planned on it).</summary>
+    /// <param name="market">The market prices, raw.</param>
+    /// <param name="paid">The prices of the tariff in force.</param>
+    public static System.DateTime? PublishedEnd(PriceList market, PriceList paid) => market.End ?? paid.End;
+
     /// <summary>Raw netto prices of the export tariff <see cref="ExportTariff.Market"/>, lazily fetched and cached
     /// from <see cref="PVConfig.CurrentExportPriceEntity"/>.</summary>
     public PriceList PriceListNettoIndependentExport
