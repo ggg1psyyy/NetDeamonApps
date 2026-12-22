@@ -8,7 +8,7 @@ description: |-
 
   Applies when PV Control published a new version and when the inverter left the commanded state, and refreshes the mode-8 run time (and a mode-8 loop's autorepeat: feedin_priority, grid_only) before it ends: both run 1200 s, refreshed after 600 s.
   A direct command that discharges for the import cap (shave_w > 0) runs 180 s and is refreshed after 60 s (on the minute tick, so at most ~120 s): if PV Control stops, the discharge ends within 3 min instead of the 20-min run time.
-  Not while PV Control is down (its last cycle older than 2 min): then the mode-8 run time lapses and the inverter returns to its base work mode by itself. Manual Mode (bulk charge) has no run time, so after 5 min without PV Control the inverter is put back to Self Use here.
+  Not while PV Control is down (its last cycle older than 2 min): then the mode-8 run time lapses and the inverter returns to its base work mode by itself. Manual Mode (bulk charge) has no run time, so after 5 min without PV Control the inverter is put back to Self Use here, and its charge current to the maximum (a bulk charge under the import cap leaves it lowered).
   More than 5 re-applies of the same version: stop, flag, notify (PV Control health → error). The count starts again and the flag clears once the inverter has been in sync for 10 min (separate incidents don't add up — 2026-11-24 09:26: retries from 06:49 and 07:31 blocked after two; 2026-12-22 the flag stayed on for 93 min although in sync).
   A re-apply gets 30 s to show in the in-sync sensor before the next one. The variables are the first action, not the automation's own: those are rendered at the trigger, so runs queued behind each other all judged the state before the first re-apply (several entities back from a Solax restart at the same second: 3-4 re-applies at once).
 mode: queued
@@ -47,6 +47,7 @@ actions:
       power_w: "{{ state_attr('sensor.pv_control_mode', 'battery_power_w') | int(0) }}"
       bulk: "{{ state_attr('sensor.pv_control_mode', 'bulk') == true }}"
       current_a: "{{ state_attr('sensor.pv_control_mode', 'battery_current_a') | float(30) }}"
+      max_a: "{{ state_attr('sensor.pv_control_mode', 'max_current_a') | int(30) }}"
       charge_enabled: "{{ state_attr('sensor.pv_control_mode', 'charge_enabled') != false }}"
       export_allowed: "{{ state_attr('sensor.pv_control_mode', 'export_allowed') != false }}"
       applied_seq: "{{ states('input_number.pv_control_applied_seq') | int(-1) }}"
@@ -86,6 +87,17 @@ actions:
               entity_id: select.solax_charger_use_mode
             data:
               option: Self Use Mode
+          - delay:
+              seconds: 5
+          - if:
+              - condition: template
+                value_template: "{{ (states('number.solax_battery_charge_max_current') | float(-1) - max_a) | abs >= 0.5 }}"
+            then:
+              - action: number.set_value
+                target:
+                  entity_id: number.solax_battery_charge_max_current
+                data:
+                  value: "{{ max_a }}"
           - action: ntfy.publish
             target:
               entity_id: notify.ha_warnings

@@ -644,6 +644,13 @@ public class HaFilesTests
     Assert.Contains("int(0) > 0 or is_state('input_boolean.pv_control_inverter_sync_blocked', 'on')", settled);
     Assert.Contains("input_number.set_value", settled);
     Assert.Contains("input_boolean.turn_off", settled);
+    // PVControl gone during a bulk charge under the import cap: Self Use, and the charge current back to the maximum
+    var stale = sync[sync.IndexOf("value_template: \"{{ stale_manual }}\"", StringComparison.Ordinal)..sync.IndexOf("value_template: \"{{ new_version }}\"", StringComparison.Ordinal)];
+    Assert.Contains("option: Self Use Mode", stale);
+    Assert.True(stale.IndexOf("- delay:", StringComparison.Ordinal) < stale.IndexOf("number.set_value", StringComparison.Ordinal));   // after Manual Mode is left, as ApplyMode
+    Assert.Contains("entity_id: number.solax_battery_charge_max_current", stale);
+    Assert.Contains("value: \"{{ max_a }}\"", stale);
+    Assert.Contains("max_a: \"{{ state_attr('sensor.pv_control_mode', 'max_current_a') | int(30) }}\"", sync);
   }
 
   [Fact]
