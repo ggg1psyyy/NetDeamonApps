@@ -15,17 +15,6 @@ namespace PVControl
 {
 	public partial class EnergyHistoryDb : DataConnection
 	{
-		public EnergyHistoryDb()
-		{
-			InitDataContext();
-		}
-
-		public EnergyHistoryDb(string configuration)
-			: base(configuration)
-		{
-			InitDataContext();
-		}
-
 		public EnergyHistoryDb(DataOptions options)
 			: base(options)
 		{

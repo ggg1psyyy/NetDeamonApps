@@ -144,7 +144,8 @@ public class RestartStateTests
   [Fact]
   public void WarmWaterControl_TimersAndBoost_RoundTrip()
   {
-    var state = new WarmWaterControlState(Now.AddMinutes(-4), Now.AddMinutes(-4), Now.AddMinutes(-70), true, Now.AddMinutes(-10), true);
+    var state = new WarmWaterControlState(Now.AddMinutes(-4), Now.AddMinutes(-4), Now.AddMinutes(-70), true, Now.AddMinutes(-10), true,
+      Taken: true, WaitingSince: Now.AddMinutes(-3));
     var back = RestoreState.FromJson<WarmWaterControlState>(RestoreState.ToJson(state));
     Assert.Equal(state, back);
     var ww = new WarmWaterController(new WarmWaterConfig());

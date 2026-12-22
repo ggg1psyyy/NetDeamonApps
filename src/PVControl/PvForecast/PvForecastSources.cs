@@ -110,7 +110,9 @@ namespace NetDeamon.apps.PVControl.PvForecast
     public Task<SourceForecast?> GetAsync(DateTime now, CancellationToken ct)
     {
       var slots = forecast();
-      return Task.FromResult<SourceForecast?>(slots.Count == 0 ? null
+      // The prediction fills its window with zeros: nothing but zeros over two days is no entity with data, not a forecast
+      // (it was scored and corrected as one, and steered: no sun at all).
+      return Task.FromResult<SourceForecast?>(slots.Values.All(wh => wh == 0) ? null
         : new SourceForecast(now, null, slots.ToDictionary(s => s.Key, s => (double)s.Value)));
     }
   }

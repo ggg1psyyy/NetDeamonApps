@@ -303,7 +303,7 @@ NetDeamon.apps.PVControl.PVConfig:
         # HillStations: [0, 0]      # optional: klima stations on the hills around (their ids)
   # DP shadow planner: plans the battery globally (dynamic program) next to the greedy plan every IntervalMinutes,
   # publishes the comparison (sensor.pv_control_dp_shadow) and logs it per quarter (DBLocation, in this plugin's
-  # folder) — never steers. BandPenaltyPerPctQuarter: € per % below the preferred minimum per quarter.
+  # folder) — steers while select.pv_control_planner is dp. BandPenaltyPerPctQuarter: € per % below the preferred minimum per quarter.
   DpShadow:
     Enabled: true
     IntervalMinutes: 5

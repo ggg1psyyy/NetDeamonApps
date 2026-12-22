@@ -51,6 +51,29 @@ namespace NetDeamon.apps.PVControl.Predictions
       }
       return completeForecast;
     }
+    /// <summary>Energy per interval of a power series: the power at each timestamp holds until the next one (the last: the
+    /// interval before).</summary>
+    /// <param name="watts">W by time, in order.</param>
+    /// <returns>Wh by local time. The hour repeated in October comes twice: the later one counts — as a duplicate key it
+    /// threw and the whole day had no forecast.</returns>
+    public static Dictionary<DateTime, int> WhOfWatts(IReadOnlyDictionary<DateTimeOffset, int> watts)
+    {
+      Dictionary<DateTime, int> result = [];
+      foreach (var item in watts)
+        result[item.Key.DateTime] = item.Value;
+      var interval = TimeRange.Slot;
+      for (int i = 0; i < result.Count; i++)
+      {
+        var r = result.ElementAt(i).Key;
+        if (result[r] == 0)
+          continue;
+        if (i < result.Count - 1)
+          interval = result.ElementAt(i + 1).Key - r;
+        result[r] = (int)Energy.Wh(result[r], interval);
+      }
+      return result;
+    }
+
     /// <summary>Energy per interval from an entity's "watts" attribute (power × time until the next value).</summary>
     /// <param name="entity">Forecast entity.</param>
     /// <returns>Wh by time; empty on error.</returns>
@@ -59,27 +82,12 @@ namespace NetDeamon.apps.PVControl.Predictions
       try
       {
         var resultDTO = entity.EntityState?.AttributesJson?.GetProperty("watts").Deserialize<Dictionary<DateTimeOffset, int>>()?.OrderBy(t => t.Key).ToDictionary();
-        Dictionary<DateTime, int> result = [];
         if (resultDTO is null)
         {
           PVCC_Logger.LogError("Could not get PV forecast values");
           return [];
         }
-        foreach (var item in resultDTO)
-          result.Add(item.Key.DateTime, item.Value);
-
-        // Power at each timestamp holds until the next one (the last: the interval before).
-        var interval = TimeRange.Slot;
-        for (int i = 0; i < result.Count; i++)
-        {
-          var r = result.ElementAt(i).Key;
-          if (result[r] == 0)
-            continue;
-          if (i < result.Count - 1)
-            interval = result.ElementAt(i + 1).Key - r;
-          result[r] = (int)Energy.Wh(result[r], interval);
-        }
-        return result;
+        return WhOfWatts(resultDTO);
       }
       catch (Exception ex)
       {

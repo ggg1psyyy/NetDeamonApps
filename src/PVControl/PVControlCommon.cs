@@ -67,13 +67,12 @@ namespace NetDeamon.apps.PVControl
     }
     /// <summary>What registering an entity does: publish its discovery config, and set the default state.</summary>
     /// <param name="exists">The entity exists in HA.</param>
-    /// <param name="reRegister">Remove and create again.</param>
     /// <param name="republish">Publish the config although it exists.</param>
     /// <param name="hasOptions">The config has an option list (select/enum): published on every start, so HA's
     /// list follows the code (a retired option left in it is selectable but unknown to PVControl).</param>
     /// <returns>(publish the config, set the default state — only for a new entity, a republish keeps the state).</returns>
-    public static (bool Publish, bool SetDefault) Registration(bool exists, bool reRegister, bool republish, bool hasOptions) =>
-      (!exists || reRegister || republish || hasOptions, !exists || reRegister);
+    public static (bool Publish, bool SetDefault) Registration(bool exists, bool republish, bool hasOptions) =>
+      (!exists || republish || hasOptions, !exists);
 
     /// <summary>Creates a PVControl entity via MQTT discovery (device "PV Control") unless it exists.</summary>
     /// <param name="id">Entity id, e.g. "sensor.pv_control_version".</param>
@@ -82,23 +81,17 @@ namespace NetDeamon.apps.PVControl
     /// <param name="icon">mdi icon.</param>
     /// <param name="addConfig">Extra discovery config (unit, options, min/max, …).</param>
     /// <param name="defaultValue">State set after (re)creating; "" = none.</param>
-    /// <param name="reRegister">Remove and create again (drops the entity's config in HA).</param>
     /// <param name="republish">Publish the config although the entity exists (HA takes device info, e.g. the firmware version, only from it).</param>
     /// <returns>The entity.</returns>
-    public static async Task<Entity> RegisterSensor(string id, string name, string? deviceClass, string icon, object? addConfig = null, string defaultValue = "", bool reRegister = false, bool republish = false)
+    public static async Task<Entity> RegisterSensor(string id, string name, string? deviceClass, string icon, object? addConfig = null, string defaultValue = "", bool republish = false)
     {
       var identifiers = new[] { "pv_control" };
       var device = new { identifiers, name = "PV Control", model = "PV Control", manufacturer = "AH", sw_version = AppVersion.Of(typeof(PVControlCommon).Assembly) };
       Entity entity = new(PVCC_HaContext, id);
       bool hasOptions = addConfig?.GetType().GetProperty("options") is not null;
-      var (publish, setDefault) = Registration(entity?.State != null, reRegister, republish, hasOptions);
+      var (publish, setDefault) = Registration(entity.State != null, republish, hasOptions);
       if (publish)
       {
-        if (reRegister && entity?.State != null)
-        {
-          await PVCC_EntityManager.RemoveAsync(id);
-        }
-
         dynamic dynamicConfig = new ExpandoObject();
         if (addConfig != null)
         {

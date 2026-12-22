@@ -285,7 +285,7 @@ The simulation plans until the end of tomorrow, but tomorrow's EPEX prices only 
 | `sensor.pv_control_battery_avg_cost_per_kwh` | Average cost per kWh stored in the battery: each charged kWh split by source (PV free, grid at the import price), blended into the stored energy — the same calculation as the loads' `total_cost` |
 | `sensor.pv_control_<slug>_total_cost` (`CostMeters`) | Cumulative cost of a consumer's energy counter (€): each increase priced by the house's source mix of the moment — every consumer in the house gets the same PV/grid/battery shares; PV free, grid at the import price, battery at its average cost ÷ the round trip. Configured: `heatpump` (total = heating + warm water + standby), `heatpump_heat`, `heatpump_ww`; the energy totals are the heat pump's own counters in HA |
 
-**The totals** (the sums above, the cost meters, a load's total energy and cost) are PVControl's own: kept in memory and
+**The totals** (the sums above, the cost meters, a load's total energy and cost, and the battery's average cost) are PVControl's own: kept in memory and
 written on every change to `totals.json` in the plugin's folder (flushed to disk, replaced in one step; kept by the
 deploy). The sensors only show them. At a start each total begins from the file; a total the file doesn't have from HA's
 state if that is a number, otherwise what is booked waits on top until a start value is known (a total new to the file —
@@ -302,7 +302,7 @@ the sensors have them.
 | Entity | Description |
 |---|---|
 | `sensor.pv_control_battery_remainingenergy` | Estimated remaining usable battery energy (Wh) |
-| `sensor.pv_control_battery_remainingtime` | Estimated minutes until the battery is full or depleted at the current rate |
+| `sensor.pv_control_battery_remainingtime` | Estimated minutes until the battery is full, or down to the hard floor (the preferred minimum while enforced, else the absolute one), at the current rate |
 | `sensor.pv_control_info_predicted_soc` | Full 48-h SoC timeline of the plan that steers (JSON attribute, used for Plotly chart) |
 | `sensor.pv_control_info_soc_snapshot` | Point-in-time SoC snapshot used for dashboard display |
 | `sensor.pv_control_info_max_soc_today` | Predicted peak SoC today (%) |
@@ -391,7 +391,7 @@ Planned loads keep the house battery at the preferred minimum in every mode (the
 
 ## Warm water
 
-The heat pump heats the warm-water tank with one-time heatings at the cheapest times that keep the comfort periods warm (e.g. ≥ 42 °C from 06:30 for 1 h and from 19:00 for 2 h); outside them the tank may cool down. In `Auto`, PVControl switches the one-time heating on, and off again once the heat pump has reached the setpoint (its switch stays on otherwise). A heating that runs is never stopped — compressor starts wear the heat pump — the plan may only raise its setpoint; a new planned run needs ≥ 3 K of rise and 60 min since the last heating ended. The heat pump starts a one-time heating only when the tank is at least `OneTimeHysteresisK` (5.5 K) below the setpoint: the plan only makes runs that rise that much and never plans two runs less than the 60-min off time apart (after the last real stop, a start at the earliest in the quarter the off time ends in — the control starts at the exact minute), a setpoint already set but not heating yet (armed by hand, or a boost at the maximum) is planned to start once the tank has cooled to it, PVControl's own start that the heat pump doesn't heat within 10 min while the tank is above setpoint − hysteresis is switched off again (no off-time; one armed by hand or at the heat pump is left alone), a boost sets at least tank + `OneTimeHysteresisK` as the setpoint before its heating runs (so the heat pump starts at once; at most `MaxTemp`, above that it stays armed with the reason "waiting for the heat pump (starts at ≤ x °C)"), and raising the boost over an armed start raises its setpoint. Set the heat pump's own warm-water setpoint low (e.g. 20 °C) as a safety net before switching to `Auto`.
+The heat pump heats the warm-water tank with one-time heatings at the cheapest times that keep the comfort periods warm (e.g. ≥ 42 °C from 06:30 for 1 h and from 19:00 for 2 h); outside them the tank may cool down. In `Auto`, PVControl switches the one-time heating on, and off again once the heat pump has reached the setpoint (its switch stays on otherwise). A heating that runs is never stopped — compressor starts wear the heat pump — the plan may only raise its setpoint; a new planned run needs ≥ 3 K of rise and 60 min since the last heating ended. The heat pump starts a one-time heating only when the tank is at least `OneTimeHysteresisK` (5.5 K) below the setpoint: the plan only makes runs that rise that much and never plans two runs less than the 60-min off time apart (after the last real stop, a start at the earliest in the quarter the off time ends in — the control starts at the exact minute), a setpoint already set but not heating yet (armed by hand, or a boost at the maximum) is planned to start once the tank has cooled to it, PVControl's own start that the heat pump doesn't heat within 10 min while the tank is above setpoint − hysteresis is switched off again (no off-time; one armed by hand or at the heat pump is left alone), a switch the heat pump doesn't take at all (never active) after 10 min whoever switched it on, a boost sets at least tank + `OneTimeHysteresisK` as the setpoint before its heating runs (so the heat pump starts at once; at most `MaxTemp`, above that it stays armed with the reason "waiting for the heat pump (starts at ≤ x °C)"), and raising the boost over an armed start raises its setpoint. Set the heat pump's own warm-water setpoint low (e.g. 20 °C) as a safety net before switching to `Auto`.
 
 How it decides: a tank model learned daily from 10 days of HA history (in the background, retried hourly while the history is unavailable; after a start the controller neither plans nor switches until the first fit has finished — reason "Learning the tank model") (heating ~17 K/h, slower in the degrees where the runs measured it slower — median of the runs per 1-K band —, standby loss growing with the temperature, ~1.7 kW) and what a kWh of heating costs in every 15-min slot (the load pricing above — the DP's while it steers: PV surplus = lost export, battery energy = what it is worth to the rest of the plan, otherwise the import price). A dynamic program picks the cheapest heating slots. Heating early to a higher temperature (up to 57 °C) only wins when the price difference beats the extra heat loss — measured, a tank at 57 °C loses about twice as much per hour as one at 42 °C. The heat pump's efficiency follows the outside temperature (air/water, 2.2 % per K measured for warm water, `EfficiencyChangePerK`, from the weather forecast of `LoadForecast`), so a warm afternoon counts cheaper than a cold evening. Hours without a published price yet (tomorrow, before ~13:00) are priced with estimates (see "Price entities"); the plan sensor shows `prices_known_until`, `outside_efficiency`, `priced_by` (`dp` / `greedy`) and `restore_state` (the control's last command, start and stop and the boost — read back after a restart).
 
@@ -426,15 +426,15 @@ Attributes of `sensor.pv_control_warm_water_plan`:
 
 YAML (`PVControl.yaml` → `WarmWater`): the heat pump entities (temperature, heating/one-time active, one-time setpoint and switch, automatic setpoint, power), `HistoryDbColumn`, `MaxTemp`, `ComfortTempDefault`, `ComfortMarginK`, `BoostTempDefault`, `OneTimeHysteresisK`, `ComfortPeriods` (name, default time, duration), `RunStartCostEur`, `ReplanIntervalMinutes`, `HistoryDays`.
 
-## DP shadow plan (experimental)
+## DP plan
 
-Next to the greedy plan (which keeps deciding), a dynamic program plans the battery over the whole horizon at once
+Next to the greedy plan a dynamic program plans the battery over the whole horizon at once
 (`Optimizer/BatteryDpPlanner`: states = SoC in 0.25-% steps, per quarter normal, grid_only or a grid charge to a
 target on the VPP or bulk path, the flows by the simulation's own function). Both plans are judged by one cost model
 (`PlanEvaluation`): grid cost, a penalty per % and quarter below the preferred minimum (and, practically forbidding,
 below the hard floor), minus the value of the energy left at the end — at what refilling it would cost (the cheapest
 import price of the horizon's last 24 h, after the round trip), so no plan buys energy for after the horizon. Every `IntervalMinutes` (default 5) it runs in
-the background on the greedy run's input; it never reaches the inverter.
+the background on the greedy run's input; `select.pv_control_planner` decides whether it steers (below).
 
 | Entity / file | Content |
 |---|---|
@@ -496,13 +496,13 @@ dotnet test tests/PVControl.Tests
 | Test class | What it covers |
 |---|---|
 | `PredictionContainerTests` | 192-slot 15-min window validation (`DataOK`) |
-| `MidnightRolloverTests` | The load prediction's day rollover after midnight, the PV forecast's window cut |
+| `MidnightRolloverTests` | The load prediction's day rollover after midnight, the PV forecast's window cut, its hour repeated in October |
 | `SimulatorTests` | End-to-end `EnergySimulator.Simulate()` with injectable `SimulationInput` |
 | `FindWindowConditionTests` | Simulation conditions behind the load scheduling rules (PV surplus, overnight minimum, new/cheap grid, grid charge sized into the cheap band) |
 | `CheapWindowShorterThanSessionTests` | PriorityPlus with a cheap window shorter than the session (live 2026-10-25): charges the window, longest passing end, min window, follow-up |
 | `SessionPlannerTests` | PriorityPlus price scan: cheapest vs earliest start, minimum saving, sticky plan, ready-by deadline (same choice rules over the price limit), follow-up sessions, net grid cost |
 | `LoadSchedulingDecisionTests` | Priority/PriorityPlus live SoC gate with restart hysteresis; the battery held for a grid session only while the load draws |
-| `ReplanPolicyTests` | When a load's schedule search runs again, house-load deviation trigger, min-off latch (a moved session keeps its energy and supply) |
+| `ReplanPolicyTests` | When a load's schedule search runs again, house-load deviation trigger, min-off latch (a moved session keeps its energy and supply), settings other than the last plan's |
 | `LevelEnergyLearnerTests` | Learning energy per level and charge power |
 | `BatteryDpPlannerTests`, `DpShadowTests` | DP shadow: never dearer than the greedy plan under the one cost model, tonight's two lows in one charge, no charge at the horizon's end (refill price), the horizon ends at least at the preferred minimum, hard floor, enforced floor, flows add up, the greedy plan's cost equals the simulation's own, run time; charge blocks, the comparison, one log row per quarter, the predicted SoC in the greedy sensor's format |
 | `PreferredMinimumTests` | The preferred minimum: the night charge lifts the morning low to it in the cheap hours; the live 2026-10-30 day (all prices above the limit) charges at midday to keep the evening at it; a late dip with only peak quarters before it isn't bought there; below it but above the hard floor nothing is bought at the peak; the hard floor is held (and released only 2 % above it); flat prices keep it; enforced it is the hard floor; planned loads keep it overnight |
@@ -510,7 +510,7 @@ dotnet test tests/PVControl.Tests
 | `FoggyDayTopUpTests` | Grid charge before a foggy day: the trough is searched up to the PV peak after the critical point, not a small bump before it |
 | `TankModelTests` | Warm-water tank model fit on 10 days of real history, history helpers; the heating rate per degree (slow top learned, start-ups and a sensor step after the run left out, a defrost pause inside the run, above the data the top band's rate) |
 | `WarmWaterPlannerTests` | Warm-water plan: heat late vs preheat in cheap slots, max temperature, run in progress, slow top degrees (longer, dearer run), heating prices from the house simulation, outside-temperature efficiency |
-| `WarmWaterControlTests` | Starting, never stopping mid-run, raising the setpoint, off-time and minimum run of the one-time heating, boost lifecycle, comfort windows |
+| `WarmWaterControlTests` | Starting, never stopping mid-run, raising the setpoint, a start by hand given time, off-time and minimum run of the one-time heating, boost lifecycle, comfort windows |
 | `NetEnergyPredictionTests` | PV running-average correction: near-term ramp |
 | `PricePublicationTrackerTests` | When tomorrow's prices first appear (once per day, not after a restart) |
 | `PriceListTests` | Hourly/quarter-hourly price normalization, list comparison (a replan only on a real price change), hourly billing averages, estimates for unpublished hours with risk premium (a published cheap slot vs a slightly cheaper estimated one) |
@@ -535,5 +535,5 @@ dotnet test tests/PVControl.Tests
 | `SettledHaContextTests` | After a start, an entity NetDaemon's cache holds older than HA is read from HA's newer state until the cache catches up; "unknown" from HA is no information; the configuration's entities read through it |
 | `RestartStateTests` | After a restart the planners continue from the published state: a running bulk charge stays bulk; a user override or the bug-fix kick isn't taken |
 | `CostMeterTests` | The cost meters' € totals: the first reading is the base, each increase at the price of its moment, a counter blip to 0 and back isn't booked, a daily reset is (`CounterReader`, one reading of look-ahead — also the cost tracker's import/export/battery counters); every consumer gets the house's source mix |
-| `SourceSharesTests` | What a kWh costs by source (battery average cost, loads' cost totals) and the shared price lookup |
+| `SourceSharesTests` | What a kWh costs by source (battery average cost, loads' cost totals), the cost log's booking (a row not stored is booked by the retry), the shared price lookup |
 | `HealthTests` | Health sensor: debounce (single blip stays ok, clear after 1 min, escalation), checks (SoC, prices incl. the disabled primary source, tomorrow's prices, cycle failures, DataLogger, forecasts, warm water) |

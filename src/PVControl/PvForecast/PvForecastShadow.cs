@@ -129,7 +129,8 @@ namespace NetDeamon.apps.PVControl.PvForecast
       {
         var history = await log.ScoredAsync(s.Name, now.Date.AddDays(-HistoryDays));
         _latest.TryGetValue(s.Name, out var f);
-        var report = Report(s.Name, f, history, now, tempForecast, config);
+        var backtest = PvForecastCorrection.Backtest(history, config).TakeLast(Math.Max(1, config.WindowDays)).ToList();
+        var report = Report(s.Name, f, history, backtest, now, tempForecast, config);
         reports.Add(report);
         // The factor of each day the window can hold until the next run: today, tomorrow and the day after (tomorrow
         // after midnight).
@@ -138,8 +139,7 @@ namespace NetDeamon.apps.PVControl.PvForecast
         candidates.Add(new PvSteering.Candidate(s.Name, f,
           d => factors.TryGetValue(d.Date, out var c) && c.Learned ? c.Factor : null));
         if (s == sources[0])
-          Recent = PvForecastCorrection.Backtest(history, config).TakeLast(Math.Max(1, config.WindowDays))
-            .Select(b => (b.Day, Kwh(b.Forecast), Kwh(b.Corrected), Kwh(b.Actual))).ToList();
+          Recent = backtest.Select(b => (b.Day, Kwh(b.Forecast), Kwh(b.Corrected), Kwh(b.Actual))).ToList();
       }
       Last = reports;
       Steering = config.Mode == PvForecastMode.Steer ? PvSteering.Build(candidates, now, config) : null;
@@ -149,10 +149,12 @@ namespace NetDeamon.apps.PVControl.PvForecast
     /// <param name="name">The source.</param>
     /// <param name="f">Its current forecast; null if none yet.</param>
     /// <param name="history">Its scored days.</param>
+    /// <param name="backtest">Their backtest over the window (<see cref="PvForecastCorrection.Backtest"/>).</param>
     /// <param name="now">Current time.</param>
     /// <param name="tempForecast">Forecast temperature of a day.</param>
     /// <param name="config">Configuration.</param>
-    public static SourceReport Report(string name, SourceForecast? f, IReadOnlyList<ScoredDay> history, DateTime now,
+    public static SourceReport Report(string name, SourceForecast? f, IReadOnlyList<ScoredDay> history,
+      IReadOnlyList<(DateTime Day, double Forecast, double Corrected, double Actual)> backtest, DateTime now,
       Func<DateTime, double?> tempForecast, PvForecastConfig config)
     {
       var today = now.Date;
@@ -162,7 +164,6 @@ namespace NetDeamon.apps.PVControl.PvForecast
       double? todayRaw = SourceForecast.DayTotal(f?.Wh, today), tomorrowRaw = SourceForecast.DayTotal(f?.Wh, tomorrow);
       double? low = SourceForecast.DayTotal(f?.LowWh, tomorrow), high = SourceForecast.DayTotal(f?.HighWh, tomorrow);
       double? cautious = low is { } l ? l * cTomorrow.Factor : tomorrowRaw * cTomorrow.CautiousFactor;
-      var backtest = PvForecastCorrection.Backtest(history, config).TakeLast(Math.Max(1, config.WindowDays)).ToList();
       return new SourceReport(name, f?.Run, f?.FetchedAt,
         Kwh(todayRaw), Kwh(todayRaw * cToday.Factor), Kwh(tomorrowRaw), Kwh(tomorrowRaw * cTomorrow.Factor), Kwh(cautious), Kwh(high * cTomorrow.Factor),
         cTomorrow,

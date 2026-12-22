@@ -42,14 +42,12 @@ public sealed class WarmWaterController
   readonly RunningIntAverage _power = new(TimeSpan.FromMinutes(2));
   string? _replanRequest;
   bool _lastHeating;
-  DateTime? _lastCommand, _lastStart, _lastStop, _boostSince;
-  /// <summary>The heat pump heated since the one-time heating went active (an active one-time heating that never heats
-  /// is armed, waiting for the tank to cool below the setpoint − <see cref="WarmWaterConfig.OneTimeHysteresisK"/>).</summary>
-  bool _runSawHeating;
-  /// <summary>The active (or armed) one-time heating is PVControl's own start — only that one is switched off when the
-  /// heat pump never heats it; one armed by hand or at the heat pump is left alone.</summary>
-  bool _ownStart;
-  bool _wasActive;
+  string? _plannedSettings;
+  DateTime? _lastCommand, _lastStart, _boostSince;
+  /// <summary>The one-time heating as observed: it heated since it went active (one that never heats is armed, waiting for
+  /// the tank to cool below the setpoint − <see cref="WarmWaterConfig.OneTimeHysteresisK"/>), it is PVControl's own start —
+  /// only that one is switched off when the heat pump never heats it —, taken or not, the last stop.</summary>
+  RunTrack _track;
   bool _boostSawRunning;
 
   /// <summary>Creates the controller and follows the heat pump power (average for the house load).</summary>
@@ -75,14 +73,15 @@ public sealed class WarmWaterController
   public bool BoostOn => _boostSince is not null;
 
   /// <summary>The control's timers and the boost — what a restart would lose (<see cref="WarmWaterControlState"/>).</summary>
-  public WarmWaterControlState ControlState => new(_lastCommand, _lastStart, _lastStop, _wasActive, _boostSince, _boostSawRunning, _runSawHeating, _ownStart);
+  public WarmWaterControlState ControlState => new(_lastCommand, _lastStart, _track.LastStop, _track.WasActive,
+    _boostSince, _boostSawRunning, _track.RunSawHeating, _track.OwnStart, _track.Taken, _track.WaitingSince);
 
   /// <summary>Continues from the control state published before a restart.</summary>
   /// <param name="state">The state.</param>
   public void RestoreControl(WarmWaterControlState state)
   {
-    (_lastCommand, _lastStart, _lastStop, _wasActive, _boostSince, _boostSawRunning, _runSawHeating, _ownStart) =
-      (state.LastCommand, state.LastStart, state.LastStop, state.WasActive, state.BoostSince, state.BoostSawRunning, state.RunSawHeating, state.OwnStart);
+    (_lastCommand, _lastStart, _boostSince, _boostSawRunning) = (state.LastCommand, state.LastStart, state.BoostSince, state.BoostSawRunning);
+    _track = new(state.WasActive, state.RunSawHeating, state.OwnStart, state.LastStop, state.Taken, state.WaitingSince);
   }
   double? Temperature => Config.TemperatureEntity.TryGetStateValue(out float t, numericalGetBaseValue: false) ? t : null;
   bool IsOn(Entity e) => e.State?.Equals("on", StringComparison.OrdinalIgnoreCase) ?? false;
@@ -117,8 +116,10 @@ public sealed class WarmWaterController
   public string? ReplanReason(DateTime now)
   {
     if (AwaitsFirstFit(LastFit, _fitAttempted)) return null;
+    if (Temperature is null) return null;   // nothing to plan from: the plan and a request wait (Replan)
     if (LastPlan is not { } last) return "first plan";
     if (_replanRequest is { } requested) return requested;
+    if (Settings != _plannedSettings) return "settings changed";   // a command is read back from HA, maybe a cycle later
     if (Heating != _lastHeating) return "heating started/stopped";
     // The heat pump starts ~2.5 min after the switch, so a run can outlast its planned end —
     // replan from the real temperature before the control would switch it off short of its target.
@@ -128,6 +129,9 @@ public sealed class WarmWaterController
     if ((now - last).TotalMinutes >= Config.ReplanIntervalMinutes) return "interval";
     return null;
   }
+
+  /// <summary>The settings a plan is made with, as HA has them now (as a load's, <see cref="ReplanSnapshot.Settings"/>).</summary>
+  string Settings => string.Join('|', [Mode.ToString(), $"{ComfortTemp}", $"{BoostTemp}", .. _periods.Select(p => $"{p.Time.State} {p.Enabled.State}")]);
 
   /// <summary>PVControl's hourly weather forecast (outside temperature → heat pump efficiency); null if not configured.</summary>
   public LoadModel.WeatherForecast? Weather { get; set; }
@@ -148,16 +152,15 @@ public sealed class WarmWaterController
   /// greedy simulation's.</param>
   public void Replan(SimulationInput baseInput, SimulationResult baseline, DateTime now, string reason, ILoadPricer? pricer = null)
   {
+    // Nothing to plan from (the heat pump's sensors drop out together): the plan stays and the request stays due — it
+    // was taken as done with an empty plan, the house simulation without the heating until the next reason. The control
+    // does nothing meanwhile (ActAsync: "Heat pump unavailable").
+    if (Temperature is not { } temp || baseline.Count == 0) return;
     _replanRequest = null;
     _lastHeating = Heating;
+    _plannedSettings = Settings;
     LastPlan = now;
     LastPlanReason = reason;
-    if (Temperature is not { } temp || baseline.Count == 0)
-    {
-      Plan = Automatic = WarmWaterPlan.Empty;
-      LastPlanReason = $"{reason} — no tank temperature";
-      return;
-    }
 
     var slots = baseline.Slots.Select(s => s.Time).ToList();
     var horizonEnd = slots[^1].AddMinutes(15);
@@ -178,15 +181,15 @@ public sealed class WarmWaterController
     bool oneTime = IsOn(Config.OneTimeActiveEntity);
     double? forced = null;
     if (BoostOn && temp < BoostTemp)
-      forced = Math.Max(WarmWaterControl.BoostTarget(BoostTemp, temp, Config.OneTimeHysteresisK, Config.MaxTemp, Heating || _runSawHeating),
+      forced = Math.Max(WarmWaterControl.BoostTarget(BoostTemp, temp, Config.OneTimeHysteresisK, Config.MaxTemp, Heating || _track.RunSawHeating),
         oneTime && OneTimeSetpoint is { } s ? s : 0);
     else if (oneTime && OneTimeSetpoint is { } oneTimeSetpoint) forced = oneTimeSetpoint;
     else if (Heating && !oneTime && AutomaticSetpoint is { } auto) forced = auto;
 
     var request = new PlanRequest(now, temp, slots, prices, Model, comfort, Config.MaxTemp, forced, Config.RunStartCostEur,
-      Config.OneTimeHysteresisK, Heating || _runSawHeating,   // a pause in a running heating (11-14 23:11) isn't a wait
+      Config.OneTimeHysteresisK, Heating || _track.RunSawHeating,   // a pause in a running heating (11-14 23:11) isn't a wait
       // the control's minimum off time: no plan with runs closer than it, nor a start before it ends after the last stop
-      (int)Math.Ceiling(WarmWaterControl.MinOffTime.TotalMinutes / TimeRange.SlotMinutes), _lastStop + WarmWaterControl.MinOffTime);
+      (int)Math.Ceiling(WarmWaterControl.MinOffTime.TotalMinutes / TimeRange.SlotMinutes), _track.LastStop + WarmWaterControl.MinOffTime);
     Plan = WarmWaterPlanner.Plan(request);
     Automatic = AutomaticSetpoint is { } setpoint
       ? WarmWaterPlanner.PredictAutomatic(request, setpoint, Config.AutomaticHysteresisK, Heating)
@@ -260,11 +263,11 @@ public sealed class WarmWaterController
     HeatPumpAvailable = true;
     if (BoostOn)
       _boostSawRunning |= oneTimeActive;
-    var track = new RunTrack(_wasActive, _runSawHeating, _ownStart, _lastStop).Observe(now, oneTimeActive, Heating);
-    (_wasActive, _runSawHeating, _ownStart, _lastStop) = (track.WasActive, track.RunSawHeating, track.OwnStart, track.LastStop);
+    _track = _track.Observe(now, switchOn, oneTimeActive, Heating);
     var decision = WarmWaterControl.Decide(new ControlInput(now, temp, switchOn, oneTimeActive, OneTimeSetpoint, _lastCommand, _lastStart,
-      Mode, Plan.Runs, Config.MaxTemp, BoostOn, BoostTemp, _boostSince, _boostSawRunning, Config.BoostTimeoutMinutes, _lastStop,
-      ImportHeadroomW, (int)Math.Round(Model.PowerW(temp)), _runSawHeating, Config.OneTimeHysteresisK, _ownStart, OffGridReason));
+      Mode, Plan.Runs, Config.MaxTemp, BoostOn, BoostTemp, _boostSince, _boostSawRunning, Config.BoostTimeoutMinutes, _track.LastStop,
+      ImportHeadroomW, (int)Math.Round(Model.PowerW(temp)), _track.RunSawHeating, Config.OneTimeHysteresisK, _track.OwnStart, OffGridReason,
+      _track.WaitingSince));
     ControlReason = decision.Reason;
 
     if (decision.EndBoost is { } why)
@@ -278,7 +281,7 @@ public sealed class WarmWaterController
 
     PVCC_Logger.LogInformation("{name}: {command} {target} at {temp} °C ({reason})", Config.Name, decision.Command, decision.Target, temp, decision.Reason);
     _lastCommand = now;
-    _ownStart = track.After(decision.Command).OwnStart;
+    _track = _track.After(decision.Command);
     switch (decision.Command)
     {
       case ControlCommand.Start:
@@ -385,38 +388,35 @@ public sealed class WarmWaterController
       .Concat(_periods.SelectMany(p => new[] { p.Time, p.Enabled }));
 
   /// <summary>Registers the warm-water HA entities (mode, comfort, boost, periods, plan sensors).</summary>
-  /// <param name="reset">Re-register all entities.</param>
-  public async Task RegisterEntitiesAsync(bool reset)
+  public async Task RegisterEntitiesAsync()
   {
     string p = $"pv_control_{Slug}";
     _modeEntity = await RegisterSensor($"select.{p}_mode", $"{Config.Name} - Mode", "select", "mdi:water-boiler",
       addConfig: new { options = Enum.GetNames<WarmWaterMode>() },
-      defaultValue: WarmWaterMode.PlanOnly.ToString(), reRegister: reset);
+      defaultValue: WarmWaterMode.PlanOnly.ToString());
     _comfortTempEntity = await RegisterSensor($"number.{p}_comfort_temp", $"{Config.Name} - Comfort Temperature", "temperature", "mdi:thermometer-water",
       addConfig: new { min = 30, max = Config.MaxTemp, step = 0.5, mode = "slider", unit_of_measurement = "°C" },
-      defaultValue: Config.ComfortTempDefault.ToString(CultureInfo.InvariantCulture), reRegister: reset);
+      defaultValue: Config.ComfortTempDefault.ToString(CultureInfo.InvariantCulture));
     _boostTempEntity = await RegisterSensor($"number.{p}_boost_temp", $"{Config.Name} - Boost Temperature", "temperature", "mdi:thermometer-chevron-up",
       addConfig: new { min = 30, max = Config.MaxTemp, step = 0.5, mode = "slider", unit_of_measurement = "°C" },
-      defaultValue: Config.BoostTempDefault.ToString(CultureInfo.InvariantCulture), reRegister: reset);
+      defaultValue: Config.BoostTempDefault.ToString(CultureInfo.InvariantCulture));
     // Up to 2026-10-20 the boost was a switch; a running heating is never stopped, so switching it
     // off did almost nothing — it's a button now. Remove the old switch from HA.
     if (new Entity(PVCC_HaContext, $"switch.{p}_boost").State is not null)
       await PVCC_EntityManager.RemoveAsync($"switch.{p}_boost");
-    _boostEntity = await RegisterSensor($"button.{p}_boost", $"{Config.Name} - Boost", null, "mdi:shower-head",
-      reRegister: reset);
+    _boostEntity = await RegisterSensor($"button.{p}_boost", $"{Config.Name} - Boost", null, "mdi:shower-head");
     _planEntity = await RegisterSensor($"sensor.{p}_plan", $"{Config.Name} - Plan", null, "mdi:water-boiler-auto",
-      defaultValue: "unknown", reRegister: reset);
-    if (!reset && _planEntity.TryGetJsonAttribute("restore_state", out System.Text.Json.JsonElement rs) && rs.ValueKind == System.Text.Json.JsonValueKind.String
+      defaultValue: "unknown");
+    if (_planEntity.TryGetJsonAttribute("restore_state", out System.Text.Json.JsonElement rs) && rs.ValueKind == System.Text.Json.JsonValueKind.String
         && RestoreState.FromJson<WarmWaterControlState>(rs.GetString()) is { } state)
       RestoreControl(state);
     foreach (var period in Config.ComfortPeriods)
     {
       string ps = $"{p}_{period.Name.ToSlug()}";
       var time = await RegisterSensor($"time.{ps}", $"{Config.Name} - {period.Name}", null, "mdi:clock-outline",
-        defaultValue: HaState.TryParseTime(period.DefaultTime, out var t) ? t.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "07:00:00",
-        reRegister: reset);
+        defaultValue: HaState.TryParseTime(period.DefaultTime, out var t) ? t.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "07:00:00");
       var enabled = await RegisterSensor($"switch.{ps}_enabled", $"{Config.Name} - {period.Name} enabled", "switch", "mdi:calendar-check",
-        defaultValue: "ON", reRegister: reset);
+        defaultValue: "ON");
       _periods.Add((period, time, enabled));
     }
   }

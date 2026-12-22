@@ -241,6 +241,18 @@ public class PvForecastTests : TestBase
     Assert.Equal("GS", PvForecastSources.Create(new PvForecastSourceConfig { Type = "GeoSphere", Name = "GS" }, om, (48, 14))!.Name);
   }
 
+  [Fact]
+  public async Task OpenMeteoEntities_NothingButZeros_IsNoForecast()
+  {
+    // The prediction fills its two days with zeros, also when no entity has data (HA still starting).
+    var day = new DateTime(2026, 12, 22);
+    var slots = Enumerable.Range(0, 192).ToDictionary(i => day.AddMinutes(15 * i), _ => 0);
+    var source = new OpenMeteoEntitiesSource("OM", () => slots);
+    Assert.Null(await source.GetAsync(day.AddHours(9), CancellationToken.None));
+    slots[day.AddHours(12)] = 40;   // a dark day still has some
+    Assert.Equal(40, (await source.GetAsync(day.AddHours(9), CancellationToken.None))!.Wh[day.AddHours(12)]);
+  }
+
   // ── The measured day ────────────────────────────────────────────────────────────────────
 
   static IEnumerable<PvHour> Hours(DateTime day, int count, Func<int, int?> pv, double temp = 5) =>

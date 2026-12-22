@@ -649,7 +649,8 @@ still runs the house simulation, the final simulation and the inverter command, 
 `FindLoadWindow` (the expensive part) only runs when due — interval elapsed, a requested replan
 (any user change, availability change, prices that really changed — `PriceManager.UpdatePriceList`
 compares the fetched lists, since the two quarter-hourly price entities changed state ~93× a day
-each and every change rescanned every load —, house load off its forecast for 5 min via
+each and every change rescanned every load —, the load's settings other than the last plan's
+(`LoadSettings`: mode, target, ready-by), house load off its forecast for 5 min via
 `LoadDeviationTracker`), a new quarter-hour, house battery SoC or the load's level changed, or
 the load started/stopped drawing power. In between, its last decision (ChargeNow, sessions)
 stays and is simulated as is. The load's live safety checks live inside `FindLoadWindow`, so
@@ -2228,3 +2229,49 @@ A review of the whole code after the DP had steered for seven weeks. What follow
     leaves no PV free for the loads (`NetPvW`) and isn't a deviation from the forecast.
   - one reader for the power and energy sensors (`Extensions.Reading`): the import cap parsed whole numbers only, "609.4"
     would have been no reading.
+- **At an enforced minimum a hold is always offered, and only a mode that delivers crosses it.** Two rules met wrongly
+  under the enforced 25 %. (1) `NormalCrossesFloor` looked at the energy at the quarter's end only: with PV above the
+  load normal ends higher and never crossed, so at 24 % no hold was offered, normal paid the full floor penalty for
+  its start, and the cheapest way out was a charge from the grid — in the sun. Now the lower of start and end counts.
+  (2) The hold was offered only where `HoldAllowed` said so; at an enforced floor it is now an action in every quarter
+  (used only where normal would cross). Replayed on 114 cases: all 26 live snapshots plan the same; 13 enforced-25 %
+  cases changed, each cheaper (0.3–4.7 ct) and without a floor penalty. It reaches further than the PV case: under
+  the market tariff an enforced plan now also holds in the drift band until the cheap hours (2026-11-03 at 24 %: held
+  12:30–23:00 instead of charging at once) — what the band is for.
+- **A load's price at the floor is its energy, not the floor's penalty.** `DpLoadPricer` keeps the plan's modes and adds
+  the load. Where the plan ran normal just above an enforced minimum, the load took the battery under it, and the
+  penalty became the load's price (2026-12-16 13:00: 3.93 €/kWh instead of 0.27): no session was ever cheap enough. Such
+  a quarter is held, as the plan itself would with the load in it.
+- **The top-up's goal counts the battery at the minimum, not under it.** `TopUpGoalOf` walked the forecast load down from
+  the start energy without a floor, so from an enforced minimum it saw a battery far below and capped the goal at what the
+  cheap quarters add to *that*. The walk now stops at the hard floor.
+- **The cost log books a quarter only once its row is stored.** The counters' bases moved on before `InsertAsync`: a locked
+  DB lost the quarter's € for good. The booking works on a copy (`CounterReader.Copy`) and is taken over after the insert;
+  the next run then books both quarters in one row. The DP starts before the price publishing and the cost log for the
+  same reason: an exception there left it without a run.
+- **A warm-water start by hand gets the same patience as our own.** With `Auto` on, a one-time heating switched on by
+  hand was switched off in the next cycle, before the heat pump took it, since the control waited (`StartAckTimeout`,
+  10 min) only from its own command. `RunTrack.WaitingSince` counts from the switch, whoever switched it on. And without a tank temperature nothing is planned — the
+  request stays open instead of being used up by a plan that couldn't be made.
+- **What the user sets is planned with, whichever way it arrives.** A command writes the entity over MQTT and HA answers a
+  moment later; the replan it asked for could run before that and plan with the old value, and nothing asked again.
+  `ReplanPolicy` now compares the settings the last plan used (`LoadSettings`) with the current ones. Commands and
+  availability changes also wait for a cycle in progress (`BetweenCyclesAsync`): they changed state it was reading.
+- **"Settled" comes after the re-read, not before it.** Two minutes into a start HA's states are read once more, and then a
+  total HA still has no number for counts as new (from 0). The flag was set while that read was still under way, so a
+  total whose number it was about to bring could begin at 0. It is now set when the read is done, also when it failed (a
+  `finally`: otherwise such a total would wait for ever). And a request's timeout is a `TaskCanceledException`, which the
+  read let through as if the host were shutting down: at the start that ended PVControl's initialisation.
+- **The battery's average cost lives in `totals.json`** like the sums: read from its HA sensor it started from 0 whenever HA
+  had none yet, and blending from 0 makes the stored energy look cheap for days. Until the average is known nothing is
+  blended. The sensors are subscribed only once totals, tariffs and settings are restored (`HouseEnergy.FollowSensors`):
+  an event before that booked with the YAML's defaults.
+- **A bulk charge's current goes back to the maximum when PV Control stays away.** The reconciler put the inverter from Manual
+  Mode back to Self Use after 5 min but left the charge current: after a throttled bulk charge the battery would have
+  charged from PV at a few ampere. It waits 5 s first, as the script does: the full current never runs as a force charge.
+- **The deploy never leaves the add-on down.** A failed stop raised at once, and a stop that failed only in its answer left
+  NetDaemon off; it now makes one start attempt and then reports the stop's error. A version that can't be confirmed ends
+  with an error code.
+- **A forecast of zeros is no forecast** (`OpenMeteoEntitiesSource`: all quarters 0 means the integration has no data yet),
+  and an hour repeated in October replaces its first reading instead of throwing; the DP is due again when the clock goes
+  back.

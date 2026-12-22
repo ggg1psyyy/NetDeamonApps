@@ -123,6 +123,22 @@ public class SourceSharesTests
   }
 
   [Fact]
+  public void CounterBooking_TheRowNotStored_TheRetryBooksTheWholeQuarter()
+  {
+    // The insert fails (DB locked): the retry 15 s later books from the last stored row, not from the failed one's
+    // reading. LogCostsAsync itself (the reader and the import snapshot taken over after the insert) needs HA and the DB.
+    var stored = new CounterReader();
+    CostTracker.CounterBooking(stored, 2_409_000, 2_409_000);
+    var failed = stored.Copy();
+    Assert.Equal((2_410_500f, 1_500f), CostTracker.CounterBooking(failed, 2_410_500, 2_409_000));
+    var retry = stored.Copy();
+    Assert.Equal((2_410_550f, 1_550f), CostTracker.CounterBooking(retry, 2_410_550, 2_409_000));
+    // A drop waiting for its confirmation goes with the copy too.
+    CostTracker.CounterBooking(retry, 0, 2_410_550);
+    Assert.Equal((60f, 60f), CostTracker.CounterBooking(retry.Copy(), 60, 2_410_550));
+  }
+
+  [Fact]
   public void CounterBooking_AZeroBlip_KeepsTheTotal_AResetConfirmedByTheNextReading()
   {
     // Review rerun 2026-12-18: a "0" read at a quarter boundary is a number — it went in as the row's total and the next

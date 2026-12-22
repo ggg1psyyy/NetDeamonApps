@@ -85,19 +85,6 @@ public readonly record struct InverterCommand(InverterModes Mode, int BatteryPow
       : null;
 
   /// <summary>
-  /// The plan's own running state as published before a restart (sensor.pv_control_mode: its state, charge_Reason,
-  /// bulk and the flags), for the planners to continue from: without it both started from "normal" — the first DP plan
-  /// saw no charge running and chose the path anew (live 2026-11-09 23:27: a bulk charge at 25 A went on as VPP at
-  /// 3.9 kW). Null where the published mode wasn't the plan's own — the user override (UserMode), the inverter bug-fix
-  /// kick (BugFixMode) — or can't be read: the planners then start as before.
-  /// </summary>
-  /// <param name="mode">The sensor's state.</param>
-  /// <param name="reason">Attribute charge_Reason; null or unknown = none.</param>
-  /// <param name="bulk">Attribute bulk (only a force_charge has a path).</param>
-  /// <param name="chargeEnabled">Attribute charge_enabled.</param>
-  /// <param name="exportAllowed">Attribute export_allowed.</param>
-  /// <returns>The state; null if it isn't the plan's.</returns>
-  /// <summary>
   /// The plan's own state from the published mode sensor: its <c>plan_mode</c>/<c>plan_reason</c> attributes (the plan's
   /// mode before the live rules), else — published before them — the state and <c>charge_Reason</c>. A live substitute
   /// (the floor hold, the grid load's release, no prices, a minimum run) was restored as the plan's mode after a restart
@@ -116,6 +103,19 @@ public readonly record struct InverterCommand(InverterModes Mode, int BatteryPow
       ? RunningStateFromPublished(planMode, planReason, bulk, chargeEnabled, exportAllowed)
       : RunningStateFromPublished(state, reason, bulk, chargeEnabled, exportAllowed);
 
+  /// <summary>
+  /// The plan's own running state as published before a restart (sensor.pv_control_mode: its state, charge_Reason,
+  /// bulk and the flags), for the planners to continue from: without it both started from "normal" — the first DP plan
+  /// saw no charge running and chose the path anew (live 2026-11-09 23:27: a bulk charge at 25 A went on as VPP at
+  /// 3.9 kW). Null where the published mode wasn't the plan's own — the user override (UserMode), the inverter bug-fix
+  /// kick (BugFixMode) — or can't be read: the planners then start as before.
+  /// </summary>
+  /// <param name="mode">The sensor's state.</param>
+  /// <param name="reason">Attribute charge_Reason; null or unknown = none.</param>
+  /// <param name="bulk">Attribute bulk (only a force_charge has a path).</param>
+  /// <param name="chargeEnabled">Attribute charge_enabled.</param>
+  /// <param name="exportAllowed">Attribute export_allowed.</param>
+  /// <returns>The state; null if it isn't the plan's.</returns>
   public static InverterState? RunningStateFromPublished(string? mode, string? reason, bool bulk, bool chargeEnabled, bool exportAllowed)
   {
     if (!Enum.TryParse(mode, out InverterModes m) || m == InverterModes.automatic) return null;

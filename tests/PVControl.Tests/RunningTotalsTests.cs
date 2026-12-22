@@ -100,6 +100,27 @@ public class RunningTotalsTests : IDisposable
   }
 
   [Fact]
+  public void TheBatterysAverageCost_KeptInTheFile_ReplacedNotSummed_OnlyPlausible()
+  {
+    // From HA's state alone: unavailable at the start priced the stored energy at 0 (review 2026-12-22).
+    const string Avg = "sensor.pv_control_battery_avg_cost_per_kwh";
+    RunningTotal Average() => new(Avg, CostTracker.BatteryAvgCostMinEurPerKwh, CostTracker.BatteryAvgCostMaxEurPerKwh);
+    var first = SavedWith((Import, 1106.27));                 // a file from before: HA's value
+    var avg = first.Track(Average());
+    Assert.False(first.SeedFromHa(avg, "unavailable"));       // not 0 € as for a new sum: it waits
+    Assert.True(first.SeedFromHa(avg, "0.1534"));
+    avg.Set(0.1712);
+    avg.Set(7);                                               // out of range: ignored
+    Assert.Equal(0.1712, avg.Value!.Value, 6);
+    Assert.Null(first.Save());
+
+    var next = new TotalStore(FilePath);
+    var back = next.Track(Average());
+    next.SeedFromHa(back, "unavailable");
+    Assert.Equal(0.1712, back.Value!.Value, 6);
+  }
+
+  [Fact]
   public void EmptyOrCorruptFile_CountsAsMissing()
   {
     File.WriteAllText(FilePath, "");

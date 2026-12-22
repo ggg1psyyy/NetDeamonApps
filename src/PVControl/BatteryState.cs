@@ -126,12 +126,7 @@ public class BatteryState
     {
       if (CurrentAverageBatteryChargeDischargePower is > -10 and < 10)
         return BatteryStatuses.idle;
-      else if (CurrentAverageBatteryChargeDischargePower > 0)
-        return BatteryStatuses.charging;
-      else if (CurrentAverageBatteryChargeDischargePower < 0)
-        return BatteryStatuses.discharging;
-      else
-        return BatteryStatuses.unknown;
+      return CurrentAverageBatteryChargeDischargePower > 0 ? BatteryStatuses.charging : BatteryStatuses.discharging;
     }
   }
 
@@ -151,12 +146,8 @@ public class BatteryState
     {
       if (CurrentAverageBatteryChargeDischargePower is > -10 and < 10)
         return 0;
-      else if (CurrentAverageBatteryChargeDischargePower > 0)
-        return CalculateChargingDurationWh(BatterySoc, 100, CurrentAverageBatteryChargeDischargePower);
-      else if (CurrentAverageBatteryChargeDischargePower < 0)
-        return CalculateChargingDurationWh(BatterySoc, PreferredMinimalSoC, CurrentAverageBatteryChargeDischargePower);
-      else
-        return 0;
+      return CalculateChargingDurationWh(BatterySoc, CurrentAverageBatteryChargeDischargePower > 0 ? 100 : HardFloorPct,
+        CurrentAverageBatteryChargeDischargePower);
     }
   }
 
@@ -164,10 +155,10 @@ public class BatteryState
 
   /// <summary>Energy above a floor at a SoC.</summary>
   /// <param name="soc">SoC, %.</param>
-  /// <param name="minSoC">Floor, %; −1 = the preferred minimum.</param>
+  /// <param name="minSoC">Floor, %.</param>
   /// <returns>Wh (negative below the floor).</returns>
-  public int CalculateBatteryEnergyAtSoC(int soc, int minSoC = -1) =>
-    Soc.ToWh(soc - (minSoC < 0 ? PreferredMinimalSoC : minSoC), BatteryCapacity);
+  public int CalculateBatteryEnergyAtSoC(int soc, int minSoC) =>
+    Soc.ToWh(soc - minSoC, BatteryCapacity);
 
   /// <summary>Time to charge or discharge between two SoCs at a power (<see cref="Soc.ChargeMinutes"/>).</summary>
   /// <param name="startSoC">Start SoC, %.</param>

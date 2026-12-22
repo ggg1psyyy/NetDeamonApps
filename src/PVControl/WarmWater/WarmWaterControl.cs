@@ -39,11 +39,13 @@ public enum WarmWaterMode
 /// <param name="OwnStart">The active one-time heating is PVControl's own start (not armed by hand or at the heat pump).</param>
 /// <param name="OffGridReason">The inverter has been off-grid long enough to pause loads (<c>OffGridTracker</c>): no planned
 /// start (the heat pump would run from the battery); a running heating finishes, the boost stays allowed. Null: on-grid.</param>
+/// <param name="WaitingSince">The switch is on and the heat pump hasn't taken it yet since then (<see cref="RunTrack.WaitingSince"/>); null = it has.</param>
 public readonly record struct ControlInput(
   DateTime Now, double Temp, bool SwitchOn, bool OneTimeActive, double? Setpoint, DateTime? LastCommand, DateTime? LastStart,
   WarmWaterMode Mode, IReadOnlyList<PlannedRun> Runs, double MaxTemp,
   bool BoostOn, double BoostTemp, DateTime? BoostSince, bool BoostSawRunning, int BoostTimeoutMinutes,
-  DateTime? LastStop = null, int? ImportHeadroomW = null, int StartPowerW = 0, bool RunSawHeating = true, double StartHysteresisK = 0, bool OwnStart = false, string? OffGridReason = null);
+  DateTime? LastStop = null, int? ImportHeadroomW = null, int StartPowerW = 0, bool RunSawHeating = true, double StartHysteresisK = 0, bool OwnStart = false, string? OffGridReason = null,
+  DateTime? WaitingSince = null);
 
 /// <summary>
 /// The controller's bookkeeping of a one-time heating, cycle by cycle (pure, so it is tested): whether it is active,
@@ -54,16 +56,23 @@ public readonly record struct ControlInput(
 /// <param name="RunSawHeating">It heated since it went active.</param>
 /// <param name="OwnStart">It is PVControl's own start.</param>
 /// <param name="LastStop">When a one-time heating that heated last ended.</param>
-public readonly record struct RunTrack(bool WasActive, bool RunSawHeating, bool OwnStart, DateTime? LastStop)
+/// <param name="Taken">The heat pump took the switch (it was active) since it is on: on without active is then a finished
+/// heating, before it a start that isn't taken yet.</param>
+/// <param name="WaitingSince">The switch is on and not taken since then, whoever switched it on; null = off or taken.</param>
+public readonly record struct RunTrack(bool WasActive, bool RunSawHeating, bool OwnStart, DateTime? LastStop,
+  bool Taken = false, DateTime? WaitingSince = null)
 {
   /// <summary>This cycle's observation.</summary>
   /// <param name="now">Current time.</param>
+  /// <param name="switchOn">The one-time switch is on.</param>
   /// <param name="oneTimeActive">The one-time heating is active.</param>
   /// <param name="heating">The heat pump heats warm water.</param>
-  public RunTrack Observe(DateTime now, bool oneTimeActive, bool heating)
+  public RunTrack Observe(DateTime now, bool switchOn, bool oneTimeActive, bool heating)
   {
     bool ended = WasActive && !oneTimeActive;
-    return new(oneTimeActive, oneTimeActive && (RunSawHeating || heating), !ended && OwnStart, ended && RunSawHeating ? now : LastStop);
+    bool taken = switchOn && (Taken || WasActive || oneTimeActive);
+    return new(oneTimeActive, oneTimeActive && (RunSawHeating || heating), !ended && OwnStart, ended && RunSawHeating ? now : LastStop,
+      taken, switchOn && !taken ? WaitingSince ?? now : null);
   }
 
   /// <summary>After a command: a start is PVControl's own, a stop ends that (also a start that never went active).</summary>
@@ -171,16 +180,17 @@ public static class WarmWaterControl
       return With(ControlDecision.Wait($"Heating to {c.Setpoint:F1} °C"));
     }
 
-    // Switch on, nothing heats: the heating finished (the switch stays on), or our start isn't
-    // taken yet — give it time, then switch off so the next start is clean.
+    // Switch on, nothing heats: the heating finished (the switch stays on), or the start isn't taken yet — ours or one
+    // by hand (that one was switched off in the next cycle, before the heat pump took it) — give it time, then switch
+    // off so the next start is clean.
     if (c.SwitchOn)
     {
       if (!controlling && c.LastStart is null)
         return ControlDecision.Wait(HandsOff(c.Mode));
-      if (c.LastStart is { } started && c.Now - started < StartAckTimeout)
-        return With(ControlDecision.Wait($"Waiting for the heat pump to start ({(c.Now - started).TotalMinutes:F0} min)"));
+      if (c.WaitingSince is { } since && c.Now - since < StartAckTimeout)
+        return With(ControlDecision.Wait($"Waiting for the heat pump to start ({(c.Now - since).TotalMinutes:F0} min)"));
       return With(cooledDown
-        ? new(ControlCommand.Stop, null, null, "Heating finished — switch off")
+        ? new(ControlCommand.Stop, null, null, c.WaitingSince is null ? "Heating finished — switch off" : "Start not taken — switch off")
         : ControlDecision.Wait("Waiting for the heat pump"));
     }
 

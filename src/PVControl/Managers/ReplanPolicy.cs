@@ -2,13 +2,21 @@ using System;
 
 namespace NetDeamon.apps.PVControl.Managers
 {
+  /// <summary>A load's settings as HA has them (<see cref="SchedulableLoadRuntime.Settings"/>).</summary>
+  /// <param name="Mode">Scheduling mode.</param>
+  /// <param name="TargetLevel">Target level.</param>
+  /// <param name="ReadyBy">Enforced ready-by time; null = none.</param>
+  public readonly record struct LoadSettings(LoadSchedulingMode Mode, float TargetLevel, TimeOnly? ReadyBy);
+
   /// <summary>The inputs a load's plan was made with, compared each cycle to decide whether to replan.</summary>
   /// <param name="Time">Time of the plan.</param>
   /// <param name="HouseSoc">House battery SoC, %.</param>
   /// <param name="Level">Load level (EV SoC, …).</param>
   /// <param name="Drawing">The load drew power.</param>
   /// <param name="Latched">The min-on or min-off latch held — its end replans right away.</param>
-  public sealed record ReplanSnapshot(DateTime Time, int HouseSoc, float Level, bool Drawing, bool Latched = false);
+  /// <param name="Settings">The settings it was planned with. A command is echoed to HA and read back from there: the cycle
+  /// right after it could still read the old one, and its replan request was used up (review 2026-12-22).</param>
+  public sealed record ReplanSnapshot(DateTime Time, int HouseSoc, float Level, bool Drawing, bool Latched = false, LoadSettings Settings = default);
 
   /// <summary>When a load's window search (FindLoadWindow) runs again; between searches it keeps its last decision.</summary>
   public static class ReplanPolicy
@@ -23,6 +31,7 @@ namespace NetDeamon.apps.PVControl.Managers
     {
       if (last is null) return "first plan";
       if (requested is not null) return requested;
+      if (now.Settings != last.Settings) return "settings changed";
       if (now.Time.FloorToQuarterHour() != last.Time.FloorToQuarterHour()) return "new quarter-hour";
       if (now.HouseSoc != last.HouseSoc) return "house battery SoC changed";
       if (now.Level != last.Level) return "level changed";

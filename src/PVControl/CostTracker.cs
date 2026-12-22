@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.Threading.Tasks;
 using NetDaemon.HassModel.Entities;
 using static NetDeamon.apps.PVControl.PVControlCommon;
@@ -7,15 +6,14 @@ using Math = System.Math;
 
 namespace NetDeamon.apps.PVControl;
 
-/// <summary>Tracks energy costs: the import/export sums (kept in a <see cref="TotalStore"/>, shown in HA sensors), the battery's average stored cost.</summary>
+/// <summary>Tracks energy costs: the import/export sums and the battery's average stored cost (kept in a <see cref="TotalStore"/>, shown in HA sensors).</summary>
 public class CostTracker
 {
   // Plausible range for battery average cost. Values outside this are floating-point
   // artefacts (underflow → near-zero, bad initial state → sky-high) and are clamped.
-  private const float BatteryAvgCostMinEurPerKwh = 0.0001f;
-  private const float BatteryAvgCostMaxEurPerKwh = 1.0f;
+  public const float BatteryAvgCostMinEurPerKwh = 0.0001f;
+  public const float BatteryAvgCostMaxEurPerKwh = 1.0f;
 
-  private float _batteryAvgCostPerKwh;
   // Last readings of the daily energy counters, kWh; NaN until the first reading.
   private readonly CounterReader _batteryInput = new(), _import = new(), _exportCounter = new();
 
@@ -26,23 +24,25 @@ public class CostTracker
   public Entity? SumImportCostEnergyOnlyEntity { get; set; }
   public Entity? SumImportCostNetworkOnlyEntity { get; set; }
   public Entity? SumImportExportNetCostEntity { get; set; }
+  /// <summary>The battery's average cost, €/kWh (raw, no unit conversion).</summary>
+  public Entity? BatteryAvgCostEntity { get; set; }
 
   private TotalStore? _store;
-  private RunningTotal? _export, _importBrutto, _importEnergyOnly, _importNetworkOnly;
+  private RunningTotal? _export, _importBrutto, _importEnergyOnly, _importNetworkOnly, _batteryAvg;
 
   /// <summary>The sums as kept (null until <see cref="UseStore"/>).</summary>
   public RunningTotal? ExportEarnings => _export;
   public RunningTotal? ImportCostBrutto => _importBrutto;
 
-  /// <summary>Tracks the sums in the store (after the entities are set): the file's values, else HA's, else they wait.</summary>
+  /// <summary>Tracks the sums and the battery's average in the store (after the entities are set): the file's values, else HA's, else they wait.</summary>
   /// <param name="store">The store.</param>
   public void UseStore(TotalStore store)
   {
     _store = store;
-    RunningTotal? Track(Entity? e)
+    RunningTotal? Track(Entity? e, double min = double.MinValue, double max = double.MaxValue)
     {
       if (e is null) return null;
-      var t = store.Track(new RunningTotal(e.EntityId));
+      var t = store.Track(new RunningTotal(e.EntityId, min, max));
       store.SeedFromHa(t, e.State);
       return t;
     }
@@ -50,25 +50,13 @@ public class CostTracker
     _importBrutto = Track(SumImportCostBruttoEntity);
     _importEnergyOnly = Track(SumImportCostEnergyOnlyEntity);
     _importNetworkOnly = Track(SumImportCostNetworkOnlyEntity);
+    // Only plausible values: an artefact (underflow, a corrupt state) or the 0 of a new total is none. Kept in the file
+    // like the sums: from HA's state alone an unavailable sensor at the start priced the stored energy at 0 (2026-12-22).
+    _batteryAvg = Track(BatteryAvgCostEntity, BatteryAvgCostMinEurPerKwh, BatteryAvgCostMaxEurPerKwh);
   }
 
-  private Entity? _batteryAvgCostEntity;
-  public Entity? BatteryAvgCostEntity
-  {
-    get => _batteryAvgCostEntity;
-    set
-    {
-      _batteryAvgCostEntity = value;
-      // Restore persisted value on startup so attribution is correct immediately.
-      // Use numericalGetBaseValue:false — the value is stored raw in €/kWh, no unit conversion needed.
-      // Reject values outside the plausible range (e.g. underflow artefacts, corrupt state).
-      if (value != null && value.TryGetStateValue(out float v, numericalGetBaseValue: false)
-          && v >= BatteryAvgCostMinEurPerKwh && v <= BatteryAvgCostMaxEurPerKwh)
-        _batteryAvgCostPerKwh = v;
-    }
-  }
-
-  public float BatteryAvgCostPerKwh => _batteryAvgCostPerKwh;
+  /// <summary>Average cost of the energy in the battery, €/kWh; 0 while unknown (a first start).</summary>
+  public float BatteryAvgCostPerKwh => (float)(_batteryAvg?.Value ?? 0);
 
   /// <summary>Starts from the current daily import, export and battery input counters.</summary>
   /// <exception cref="NullReferenceException">The daily energy entities are not configured.</exception>
@@ -110,6 +98,11 @@ public class CostTracker
         await PVCC_EntityManager.SetStateAsync(entity.EntityId, TotalStore.Format(v));
     if (NetCost(_importBrutto, _export) is { } net && SumImportExportNetCostEntity is not null)
       await PVCC_EntityManager.SetStateAsync(SumImportExportNetCostEntity.EntityId, TotalStore.Format(net));
+    Save();
+  }
+
+  private void Save()
+  {
     if (_store?.Save() is { } error)
       PVCC_Logger.LogWarning("Totals not saved: {Error}", error);
   }
@@ -121,23 +114,26 @@ public class CostTracker
   public async Task OnBatteryInputEnergyChangedAsync(float batteryInputWh, SourceShares sources, PriceList importPrices)
   {
     float deltaKwh = CounterDeltaKwh(_batteryInput, batteryInputWh);
-    if (deltaKwh <= 0) return;
+    if (deltaKwh <= 0 || _batteryAvg is not { } average || BatteryAvgCostEntity is not { } sensor) return;
+    // Not known yet: HA's value, if it has one by now. Until HA's start has settled it may still come — blended from 0 and
+    // saved, the file's value would win over it for good.
+    _store?.SeedFromHa(average, sensor.State);
+    if (!average.Known && _store is { Settled: false }) return;
 
     // A share the split can't place counts at the battery's own cost (leaves the average as is).
-    float sourcePrice = sources.Cost(importPrices.GetPriceOrMean(DateTime.Now), _batteryAvgCostPerKwh);
+    float sourcePrice = sources.Cost(importPrices.GetPriceOrMean(DateTime.Now), BatteryAvgCostPerKwh);
 
     // currentStoredKwh from the battery SoC entity is the authoritative stored energy.
     if (!PVCC_Config.BatterySoCEntity.TryGetStateValue(out int socPct) ||
         !PVCC_Config.BatteryCapacityEntity.TryGetStateValue(out int capWh))
       return;
-    _batteryAvgCostPerKwh = BlendAverageCost(Soc.ToWh(socPct, capWh) / 1000f, _batteryAvgCostPerKwh, deltaKwh, sourcePrice);
-    if (_batteryAvgCostEntity != null)
-      await PVCC_EntityManager.SetStateAsync(_batteryAvgCostEntity.EntityId,
-        _batteryAvgCostPerKwh.ToString(CultureInfo.InvariantCulture));
+    average.Set(BlendAverageCost(Soc.ToWh(socPct, capWh) / 1000f, BatteryAvgCostPerKwh, deltaKwh, sourcePrice));
+    await PVCC_EntityManager.SetStateAsync(sensor.EntityId, TotalStore.Format(BatteryAvgCostPerKwh));
+    Save();
   }
 
   /// <summary>New average cost after a charge, clamped to the plausible range.</summary>
-  /// <param name="storedKwh">Energy in the battery before the charge, kWh (at least 0.1).</param>
+  /// <param name="storedKwh">Energy in the battery by its SoC now, kWh (at least 0.1) — a step of ~0.1 kWh may already be in it: below the SoC's own resolution.</param>
   /// <param name="avgCostPerKwh">Average cost of that energy, €/kWh.</param>
   /// <param name="deltaKwh">Energy charged, kWh.</param>
   /// <param name="pricePerKwh">Cost of the charged energy, €/kWh.</param>

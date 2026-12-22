@@ -1,7 +1,9 @@
 using NetDeamon.apps;
 using NetDeamon.apps.PVControl;
 using NetDeamon.apps.PVControl.Managers;
+using NetDeamon.apps.PVControl.Optimizer;
 using NetDeamon.apps.PVControl.Predictions;
+using NetDeamon.apps.PVControl.Simulator;
 using Xunit;
 
 namespace NetDeamonApps.Tests;
@@ -179,6 +181,34 @@ public class UnavailableSensorTests
   {
     Assert.Equal(3_500, HouseEnergy.NetPvW(4_000, 500));
     Assert.Equal(0, HouseEnergy.NetPvW(4_000, null));
+  }
+
+  [Fact]
+  public void WarmWater_NoTankTemperature_ThePlanAndTheRequestWait()
+  {
+    // The heat pump's sensors drop out together: the plan was replaced by an empty one and the replan request used up —
+    // the house simulation went on without the heating until the next reason (review 2026-12-22).
+    var ha = new FakeHa();
+    var config = new NetDeamon.apps.PVControl.WarmWater.WarmWaterConfig
+    {
+      TemperatureEntity = ha.Entity("sensor.tank", "unavailable"), HeatingActiveEntity = ha.Entity("binary_sensor.heating", "off"),
+      OneTimeActiveEntity = ha.Entity("binary_sensor.one_time", "off"), OneTimeSetpointEntity = ha.Entity("number.one_time", "50"),
+      OneTimeSwitchEntity = ha.Entity("switch.one_time", "off"),
+    };
+    var ww = new NetDeamon.apps.PVControl.WarmWater.WarmWaterController(config);
+    var input = ForecastSnapshot.FromBytes(System.IO.File.ReadAllBytes(System.IO.Path.Combine(
+      AppContext.BaseDirectory, "Data", "forecast_snapshot_2026-12-16_1245.json.gz"))).ToInput();
+    var baseline = EnergySimulator.Simulate(input);
+    ww.Replan(input, baseline, input.StartTime, "first plan");
+    Assert.Null(ww.LastPlan);                                           // still due
+    ha.States["sensor.tank"] = "45.0";
+    ww.Replan(input, baseline, input.StartTime, "first plan");
+    Assert.Equal(input.StartTime, ww.LastPlan);
+    var plan = ww.Plan;
+    ha.States["sensor.tank"] = "unavailable";
+    ww.Replan(input, baseline, input.StartTime.AddMinutes(5), "prices updated");
+    Assert.Same(plan, ww.Plan);
+    Assert.Equal((input.StartTime, "first plan"), (ww.LastPlan!.Value, ww.LastPlanReason));
   }
 
   static SchedulableLoadRuntime Load(NetDaemon.HassModel.Entities.Entity? level) =>

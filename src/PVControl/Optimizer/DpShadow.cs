@@ -10,7 +10,8 @@ using System.Threading.Tasks;
 
 namespace NetDeamon.apps.PVControl.Optimizer
 {
-  /// <summary>YAML (<c>DpShadow:</c>): the DP shadow planner next to the greedy simulation — computed and published, never steering.</summary>
+  /// <summary>YAML (<c>DpShadow:</c>): the DP planner next to the greedy simulation: it steers while select.pv_control_planner is dp
+  /// (<see cref="DpSteering"/>), else it is computed and published only.</summary>
   public sealed class DpShadowConfig
   {
     /// <summary>Off: nothing is computed.</summary>
@@ -61,7 +62,8 @@ namespace NetDeamon.apps.PVControl.Optimizer
   /// <summary>
   /// The DP shadow: every <see cref="DpShadowConfig.IntervalMinutes"/> the DP plans on the greedy run's input in the
   /// background, both plans are judged by the one model (<see cref="PlanEvaluation"/>), and the comparison is published
-  /// and logged once per quarter. Nothing of it reaches the inverter: the greedy simulation keeps deciding.
+  /// and logged once per quarter. Whether the plan reaches the
+  /// inverter is <see cref="DpSteering.Choose"/>'s decision (select.pv_control_planner).
   /// </summary>
   public sealed class DpShadow(DpShadowConfig config, string dbPath)
   {
@@ -101,12 +103,13 @@ namespace NetDeamon.apps.PVControl.Optimizer
 
     /// <summary>Whether a run is due: asked for (<see cref="RequestRun"/>), the interval passed (every minute while the DP
     /// steers), or — while it steers — its plan is from an earlier quarter (<see cref="PlanFromAnEarlierQuarter"/>) and the
-    /// last run started in an earlier quarter too (once per quarter: a failed run isn't retried every cycle); and none is
+    /// last run started in an earlier quarter too (once per quarter: a failed run isn't retried every cycle), or the clock
+    /// went back behind the last run (October: no run for the repeated hour, the greedy plan steered); and none is
     /// running.</summary>
     /// <param name="now">Current time.</param>
     /// <param name="steering">The DP plan is selected to steer.</param>
     public bool Due(DateTime now, bool steering = false) => config.Enabled && Volatile.Read(ref _running) == 0
-      && (RunRequested || now - _lastRun >= TimeSpan.FromMinutes(steering ? SteeringIntervalMinutes : config.IntervalMinutes)
+      && (RunRequested || now < _lastRun || now - _lastRun >= TimeSpan.FromMinutes(steering ? SteeringIntervalMinutes : config.IntervalMinutes)
           || steering && PlanFromAnEarlierQuarter(LastPlan, now) && _lastRun.FloorToQuarterHour() < now.FloorToQuarterHour());
 
     /// <summary>Whether the plan's running quarter lies before now's — the steering keeps the running mode until the DP has
@@ -124,8 +127,8 @@ namespace NetDeamon.apps.PVControl.Optimizer
     /// greedy plan's own.</param>
     /// <param name="tariffs">The import tariffs' lists (read on the cycle's thread), stored with the snapshot for the
     /// tariff advisor.</param>
-    /// <returns>The comparison; null if a run was already going.</returns>
-    public async Task<DpShadowReport?> RunAsync(SimulationResult greedy, DateTime now, InverterState? running = null, TariffPrices? tariffs = null)
+    /// <returns>The plan and its comparison; null if a run was already going.</returns>
+    public async Task<Result?> RunAsync(SimulationResult greedy, DateTime now, InverterState? running = null, TariffPrices? tariffs = null)
     {
       if (Interlocked.Exchange(ref _running, 1) == 1) return null;
       try
@@ -137,14 +140,15 @@ namespace NetDeamon.apps.PVControl.Optimizer
         var input = DpSteering.RunningInput(greedy.Input, running);
         var dp = await Task.Run(() => BatteryDpPlanner.Plan(input, options));
         var report = Report(greedy, dp, now, (int)sw.ElapsedMilliseconds, options, running);
-        _latest = new Result(dp, report);
+        var result = new Result(dp, report);
+        _latest = result;
         var quarter = TimeRange.Floor(now, TimeRange.SlotMinutes);
         if (quarter > _lastLoggedQuarter)
         {
           await LogAsync(quarter, report, ForecastSnapshot.From(input) with { ImportTariffs = tariffs, Options = options });
           _lastLoggedQuarter = quarter;
         }
-        return report;
+        return result;
       }
       finally { Volatile.Write(ref _running, 0); }
     }

@@ -12,21 +12,18 @@ public class EntityRegistrationTests
 {
   [Fact]
   public void NewEntity_PublishedWithItsDefault()
-    => Assert.Equal((true, true), PVControlCommon.Registration(exists: false, reRegister: false, republish: false, hasOptions: false));
+    => Assert.Equal((true, true), PVControlCommon.Registration(exists: false, republish: false, hasOptions: false));
 
   [Fact]
   public void ExistingEntity_LeftAlone()
-    => Assert.Equal((false, false), PVControlCommon.Registration(exists: true, reRegister: false, republish: false, hasOptions: false));
+    => Assert.Equal((false, false), PVControlCommon.Registration(exists: true, republish: false, hasOptions: false));
 
   [Fact]
   public void ExistingSelect_OptionsRepublished_StateKept()
     // The override select keeps the user's choice across a restart.
-    => Assert.Equal((true, false), PVControlCommon.Registration(exists: true, reRegister: false, republish: false, hasOptions: true));
+    => Assert.Equal((true, false), PVControlCommon.Registration(exists: true, republish: false, hasOptions: true));
 
   [Fact]
-  public void Republish_KeepsTheState_ReRegister_SetsTheDefault()
-  {
-    Assert.Equal((true, false), PVControlCommon.Registration(exists: true, reRegister: false, republish: true, hasOptions: false));
-    Assert.Equal((true, true), PVControlCommon.Registration(exists: true, reRegister: true, republish: false, hasOptions: false));
-  }
+  public void Republish_KeepsTheState()
+    => Assert.Equal((true, false), PVControlCommon.Registration(exists: true, republish: true, hasOptions: false));
 }

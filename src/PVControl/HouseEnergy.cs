@@ -43,7 +43,7 @@ namespace NetDeamon.apps.PVControl
     public Prediction Prediction_BatterySoC
     { get; private set; }
 
-    /// <summary>Creates the battery, costs, predictions and loads and subscribes to the sensors.</summary>
+    /// <summary>Creates the battery, costs, predictions and loads and reads the counters' bases (<see cref="FollowSensors"/>).</summary>
     public HouseEnergy()
     {
       Battery = new BatteryState();
@@ -96,22 +96,6 @@ namespace NetDeamon.apps.PVControl
 
       Snapshots = new DailySnapshots(Prediction_PV, Prediction_Load, Prediction_BatterySoC, () => PlanTimeline);
 
-      // Subscribe to every candidate price entity (not just the one currently resolved as
-      // "active") so failover to/from a fallback provider is picked up live instead of only
-      // after a restart re-evaluates CurrentImportPriceEntity/CurrentExportPriceEntity fresh.
-      foreach (var priceEntity in PVCC_Config.CurrentImportPriceEntities)
-        priceEntity.StateAllChanges().SubscribeAsync(async _ => await UserStateChanged(priceEntity));
-      if (PVCC_Config.CurrentExportPriceEntities is not null)
-        foreach (var priceEntity in PVCC_Config.CurrentExportPriceEntities)
-          priceEntity.StateAllChanges().SubscribeAsync(async _ => await UserStateChanged(priceEntity));
-      PVCC_Config.CurrentBatteryPowerEntity?.StateChanges().SubscribeAsync(async _ => await UserStateChanged(PVCC_Config.CurrentBatteryPowerEntity));
-      PVCC_Config.CurrentPVPowerEntity?.StateChanges().SubscribeAsync(async _ => await UserStateChanged(PVCC_Config.CurrentPVPowerEntity));
-      PVCC_Config.CurrentHouseLoadEntity?.StateChanges().SubscribeAsync(async _ => await UserStateChanged(PVCC_Config.CurrentHouseLoadEntity));
-      PVCC_Config.DailyExportEnergyEntity.StateChanges().SubscribeAsync(async _ => await UserStateChanged(PVCC_Config.DailyExportEnergyEntity));
-      PVCC_Config.DailyImportEnergyEntity.StateChanges().SubscribeAsync(async _ => await UserStateChanged(PVCC_Config.DailyImportEnergyEntity));
-      PVCC_Config.BatteryInputEnergyEntity?.StateChanges().SubscribeAsync(async _ => await UserStateChanged(PVCC_Config.BatteryInputEnergyEntity));
-      PVCC_Config.CurrentGridPowerEntity.StateChanges().SubscribeAsync(async _ => await UserStateChanged(PVCC_Config.CurrentGridPowerEntity));
-
       if (PVCC_Config.WarmWater is { } wwConfig)
         WarmWater = new WarmWaterController(wwConfig) { Weather = Weather };
 
@@ -124,13 +108,11 @@ namespace NetDeamon.apps.PVControl
         if (schedLoad.Config.ActualPowerEntity is not null)
         {
           schedLoad.PowerAverage = new RunningIntAverage(TimeSpan.FromMinutes(2));
-          schedLoad.Config.ActualPowerEntity.StateChanges().SubscribeAsync(async _ => await UserStateChanged(schedLoad.Config.ActualPowerEntity));
         }
         if (schedLoad.Config.ActualEnergyEntity is not null)
         {
           if (schedLoad.Config.ActualEnergyEntity.TryGetStateValue(out float initEnergy, numericalGetBaseValue: false))
             schedLoad.EnergyCounter.Next(initEnergy);   // the base
-          schedLoad.Config.ActualEnergyEntity.StateChanges().SubscribeAsync(async _ => await UserStateChanged(schedLoad.Config.ActualEnergyEntity));
         }
       }
 
@@ -139,9 +121,35 @@ namespace NetDeamon.apps.PVControl
       {
         if (meter.Config.EnergyEntity!.TryGetStateValue(out float initWh))
           meter.Book(initWh, 0);   // the base: the first reading books nothing
-        meter.Config.EnergyEntity.StateChanges().SubscribeAsync(async _ => await UserStateChanged(meter.Config.EnergyEntity));
       }
       ReadPowers();
+    }
+
+    /// <summary>
+    /// Follows the sensors from now on — once the totals and the tariffs are restored (PVControl's start). From the
+    /// constructor, the counters' events of the seconds in between were read with no total to book them to (lost) or at
+    /// the YAML's tariff (review 2026-12-22); the first reading from here on books everything since the base.
+    /// </summary>
+    public void FollowSensors()
+    {
+      void Follow(NetDaemon.HassModel.Entities.Entity? sensor)
+      {
+        if (sensor is not null) sensor.StateChanges().SubscribeAsync(async _ => await UserStateChanged(sensor));
+      }
+      // Every candidate price entity (not just the one currently resolved as "active"), so failover to/from a fallback
+      // provider is picked up live instead of only after a restart; their attributes too (the price list is one).
+      foreach (var priceEntity in PVCC_Config.CurrentImportPriceEntities.Concat(PVCC_Config.CurrentExportPriceEntities ?? []))
+        priceEntity.StateAllChanges().SubscribeAsync(async _ => await UserStateChanged(priceEntity));
+      foreach (var sensor in new[] { PVCC_Config.CurrentBatteryPowerEntity, PVCC_Config.CurrentPVPowerEntity, PVCC_Config.CurrentHouseLoadEntity,
+                 PVCC_Config.CurrentGridPowerEntity, PVCC_Config.DailyExportEnergyEntity, PVCC_Config.DailyImportEnergyEntity, PVCC_Config.BatteryInputEnergyEntity })
+        Follow(sensor);
+      foreach (var load in SchedulableLoads)
+      {
+        Follow(load.Config.ActualPowerEntity);
+        Follow(load.Config.ActualEnergyEntity);
+      }
+      foreach (var meter in CostMeters)
+        Follow(meter.Config.EnergyEntity);
     }
     // ── Sub-objects ───────────────────────────────────────────────────────────────────────
     /// <summary>Battery state (SoC, power average, floors).</summary>
@@ -208,7 +216,6 @@ namespace NetDeamon.apps.PVControl
     /// minutes — see SoCGateOk's doc comment.
     /// </summary>
     private const int PvBypassMinSocBufferPct = 3;
-    /// <summary>Sum of average power (W) from all schedulable loads that are actively drawing above their minimum threshold.</summary>
     /// <summary>Consumers priced by source into a € total (heat pump: total, heating, warm water).</summary>
     public List<CostMeter> CostMeters { get; private set; } = [];
 
@@ -220,6 +227,7 @@ namespace NetDeamon.apps.PVControl
     private float PricePerKwh(SourceShares shares) => shares.Cost(Prices.PriceListImport.GetPriceOrMean(DateTime.Now),
       SimulationInput.DeliveredPrice(Costs.BatteryAvgCostPerKwh, SimulationInput.RoundTrip(Battery.InverterEfficiency)));
 
+    /// <summary>Power of the loads drawing above their minimum, W (<see cref="ActiveLoadW"/>).</summary>
     /// <param name="latest">The loads' latest readings (taken out of a house reading of the same moment) instead of their
     /// averages (put back next to the averages). Since the averages are time-weighted an EV that starts ramps into its
     /// 2-minute average — taken out of the instant house reading, the base load read up to its power too high.</param>
@@ -453,8 +461,7 @@ namespace NetDeamon.apps.PVControl
     /// <param name="now">The cycle's time — one time per cycle (the inverter command looks its slot up with it,
     /// <see cref="ProposedStateAt"/>: a simulation started after a quarter boundary under a cycle stamped before it
     /// lacked that slot and the command fell back to the next one).</param>
-    /// <param name="extraLoads">Additional fixed loads; null = none.</param>
-    public void RunSimulation(DateTime now, List<ExtraLoad>? extraLoads = null)
+    public void RunSimulation(DateTime now)
     {
       // Update upstream predictions first — all with this one time: around midnight a second
       // read can be the next day, and the load and PV windows then covered different days
@@ -511,7 +518,7 @@ namespace NetDeamon.apps.PVControl
         PublishedPricesUntil = Prices.PublishedUntil,
         LoadPredictionWh = Prediction_Load.TodayAndTomorrow,
         PVPredictionWh = PvPredictionWh(now),
-        ExtraLoads = extraLoads ?? [],
+        ExtraLoads = [],
         EnableCheapForceCharge = EnableCheapForceCharge,
         OpportunisticDischarge = OpportunisticDischarge,
         ForceChargeMaxPrice = Prices.ForceChargeMaxPrice,
@@ -568,7 +575,7 @@ namespace NetDeamon.apps.PVControl
       // the same cheap quarters; after the loop the base is the simulation with every load.
       foreach (var load in SchedulableLoads.OrderByDescending(l => l.Config.Priority))
       {
-        var snapshot = new ReplanSnapshot(now, Battery.BatterySoc, load.LevelAt(now) ?? -1, load.IsDrawingPower, IsLatched(load, now));
+        var snapshot = new ReplanSnapshot(now, Battery.BatterySoc, load.LevelAt(now) ?? -1, load.IsDrawingPower, IsLatched(load, now), load.Settings);
         var reason = ReplanPolicy.Reason(load.LastPlan, snapshot, load.Config.ReplanIntervalMinutes, load.TakeReplanRequest());
         if (reason is not null)
         {
@@ -1191,20 +1198,9 @@ namespace NetDeamon.apps.PVControl
           return;
         }
 
-        // Real-time battery SoC gate at the preferred minimum (a planned load never uses the band
-        // below it, see above).
-        //
-        // Without this gate, the simulation's IsOvernightMinSocOk looks at the NEXT overnight
-        // window (sunset today → sunrise tomorrow). In the pre-dawn hours that window is 18h
-        // away — the battery will have fully recharged by then, so the check always passes even
-        // while the current overnight drain pushes SoC below the required floor. This gate
-        // provides a direct live-SoC check the simulation cannot substitute for.
-        //
-        // Restarting uses a Schmitt trigger (LoadSchedulingDecision.SoCGateOk) rather
-        // than the bare floor: without hysteresis, a session that just stopped at the floor
-        // restarts on the next tiny SoC uptick and immediately drains back under the floor
-        // again. PV surplus that already covers the charge rate bypasses the wait since it
-        // won't draw the battery down further.
+        // The live SoC gate (SoCGateStops). The simulation's IsOvernightMinSocOk can't replace it: it looks at the NEXT
+        // overnight window, 18 h away before dawn — the battery has recharged by then, so the check passes while the
+        // current drain pushes the SoC below the floor.
         if (SoCGateStops()) return;
 
         if (TryMinWindowLatch()) return;
@@ -1522,9 +1518,6 @@ namespace NetDeamon.apps.PVControl
 
     /// <summary>Full simulation result including PV windows and derived predicates.</summary>
     public SimulationResult? SimulationState => _simulationResult;
-
-    /// <summary>Same as <see cref="RunSimulation"/>.</summary>
-    public void UpdatePredictions(DateTime now) => RunSimulation(now);
 
     /// <summary>Whether the load prediction's window must be rebuilt for a new day.</summary>
     /// <param name="window">The prediction's 48-h window.</param>

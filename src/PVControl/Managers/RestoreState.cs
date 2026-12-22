@@ -90,8 +90,8 @@ namespace NetDeamon.apps.PVControl.Managers
   }
 
   /// <summary>
-  /// The warm-water control's timers across a restart: the last command and start (the start-acknowledge wait and the
-  /// command cooldown — without them a start a few minutes before the restart read as "not taken" and was stopped),
+  /// The warm-water control's timers across a restart: the last command and start, since when a start waits (the
+  /// start-acknowledge wait and the command cooldown — without them a start a few minutes before the restart read as "not taken" and was stopped),
   /// the last stop and whether a heating ran (the minimum off time), and the boost (pressed, and whether it ran).
   /// </summary>
   /// <param name="LastCommand">Last switch command.</param>
@@ -104,6 +104,9 @@ namespace NetDeamon.apps.PVControl.Managers
   /// state lacks it (as before: a running heating isn't switched off).</param>
   /// <param name="OwnStart">The one-time heating is PVControl's own start; false when an older state lacks it (nothing
   /// is switched off as "not taken").</param>
+  /// <param name="Taken">The heat pump took the switch since it is on (<see cref="WarmWater.RunTrack.Taken"/>).</param>
+  /// <param name="WaitingSince">The switch is on and not taken since then: the start-acknowledge wait.</param>
   public sealed record WarmWaterControlState(DateTime? LastCommand, DateTime? LastStart, DateTime? LastStop, bool WasActive,
-    DateTime? BoostSince, bool BoostSawRunning, bool RunSawHeating = true, bool OwnStart = false);
+    DateTime? BoostSince, bool BoostSawRunning, bool RunSawHeating = true, bool OwnStart = false,
+    bool Taken = false, DateTime? WaitingSince = null);
 }

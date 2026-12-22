@@ -18,8 +18,10 @@ public class WarmWaterControlTests : TestBase
 
   static ControlInput Input(double temp = 38, bool switchOn = false, bool active = false, double? setpoint = 57,
     WarmWaterMode mode = WarmWaterMode.Auto, DateTime? lastCommand = null, IReadOnlyList<PlannedRun>? runs = null,
-    bool boost = false, DateTime? boostSince = null, bool boostSawRunning = false, DateTime? lastStart = null) =>
-    new(Now, temp, switchOn, active, setpoint, lastCommand ?? lastStart, lastStart, mode, runs ?? [Run], 57, boost, 45, boostSince, boostSawRunning, 180);
+    bool boost = false, DateTime? boostSince = null, bool boostSawRunning = false, DateTime? lastStart = null,
+    DateTime? waitingSince = null) =>
+    new(Now, temp, switchOn, active, setpoint, lastCommand ?? lastStart, lastStart, mode, runs ?? [Run], 57, boost, 45, boostSince, boostSawRunning, 180,
+      WaitingSince: waitingSince);
 
   static ControlDecision Decide(ControlInput c) => WarmWaterControl.Decide(c);
 
@@ -102,17 +104,42 @@ public class WarmWaterControlTests : TestBase
     var t0 = Now;
     var track = new RunTrack(false, false, false, null).After(ControlCommand.Start);
     Assert.True(track.OwnStart);
-    track = track.Observe(t0, oneTimeActive: true, heating: false);           // armed, waiting
+    track = track.Observe(t0, switchOn: true, oneTimeActive: true, heating: false);           // armed, waiting
     Assert.Equal((true, false, true), (track.WasActive, track.RunSawHeating, track.OwnStart));
-    var notTaken = track.After(ControlCommand.Stop).Observe(t0.AddMinutes(11), false, false);
+    var notTaken = track.After(ControlCommand.Stop).Observe(t0.AddMinutes(11), false, false, false);
     Assert.Equal((false, (DateTime?)null), (notTaken.OwnStart, notTaken.LastStop));   // no off-time from a start never heated
-    var heated = track.Observe(t0.AddMinutes(20), true, true).Observe(t0.AddMinutes(25), true, false);   // a pause stays "heated"
+    var heated = track.Observe(t0.AddMinutes(20), true, true, true).Observe(t0.AddMinutes(25), true, true, false);   // a pause stays "heated"
     Assert.True(heated.RunSawHeating);
-    var ended = heated.Observe(t0.AddMinutes(40), false, false);
+    var ended = heated.Observe(t0.AddMinutes(40), true, false, false);
     Assert.Equal((false, false, (DateTime?)t0.AddMinutes(40)), (ended.OwnStart, ended.RunSawHeating, ended.LastStop));
     // a start that never went active: our stop clears the flag, the next hand-armed heating isn't ours
-    var never = new RunTrack(false, false, false, null).After(ControlCommand.Start).Observe(t0, false, false).After(ControlCommand.Stop);
-    Assert.False(never.Observe(t0.AddMinutes(30), true, false).OwnStart);
+    var never = new RunTrack(false, false, false, null).After(ControlCommand.Start).Observe(t0, true, false, false).After(ControlCommand.Stop);
+    Assert.False(never.Observe(t0.AddMinutes(30), true, true, false).OwnStart);
+  }
+
+  [Theory]
+  [InlineData(WarmWaterMode.Auto)]
+  [InlineData(WarmWaterMode.PlanOnly)]
+  public void SwitchedOnByHand_WaitsForTheHeatPump_NotSwitchedOffAtOnce(WarmWaterMode mode)
+  {
+    // The heat pump takes a start after 5–7 s; the cycle in between judged "switch on, nothing heats, our last start long
+    // ago" as finished and switched it off — a heating couldn't be started by hand (review 2026-12-22).
+    var track = new RunTrack(false, false, false, Now.AddHours(-9)).Observe(Now, switchOn: true, oneTimeActive: false, heating: false);
+    Assert.Equal((Now, false), (track.WaitingSince, track.Taken));
+    var byHand = Input(mode: mode, switchOn: true, lastStart: Now.AddHours(-10), runs: [], waitingSince: track.WaitingSince);
+    Assert.Equal(ControlCommand.None, Decide(byHand).Command);
+    Assert.Contains("Waiting for the heat pump to start", Decide(byHand).Reason);
+    Assert.Equal(Now, track.Observe(Now.AddMinutes(9), true, false, false).WaitingSince);   // since then, not since the last look
+    var notTaken = Decide(byHand with { WaitingSince = Now - WarmWaterControl.StartAckTimeout });
+    Assert.Equal((ControlCommand.Stop, "Start not taken — switch off"), (notTaken.Command, notTaken.Reason));
+    // taken, heated, over: on without active is a finished heating now, switched off at once
+    var over = track.Observe(Now.AddSeconds(15), true, true, true).Observe(Now.AddHours(1), true, false, false);
+    Assert.Equal((null, true), (over.WaitingSince, over.Taken));
+    Assert.Null(over.Observe(Now.AddHours(1).AddSeconds(15), true, false, false).WaitingSince);
+    Assert.Equal("Heating finished — switch off", Decide(byHand with { WaitingSince = null }).Reason);
+    // off and on again: the next one waits again; ended during a restart (an older state without Taken): finished
+    Assert.Equal(Now.AddHours(2), over.Observe(Now.AddMinutes(90), false, false, false).Observe(Now.AddHours(2), true, false, false).WaitingSince);
+    Assert.True(new RunTrack(true, true, true, null).Observe(Now, true, false, false).Taken);
   }
 
   // ── Planned runs (Auto) ────────────────────────────────────────────────────────────────────
@@ -183,7 +210,7 @@ public class WarmWaterControlTests : TestBase
   [Fact]
   public void SwitchOnButNotHeating_DuringRun_ResetsSoTheNextCycleStartsCleanly()
   {
-    // E.g. switch still on from an earlier run: switching it on again wouldn't start anything.
+    // The switch still on from an earlier run (the heat pump had taken it): switching it on again wouldn't start anything.
     var d = Decide(Input(temp: 38, switchOn: true, active: false));
     Assert.Equal(ControlCommand.Stop, d.Command);
   }
@@ -193,8 +220,8 @@ public class WarmWaterControlTests : TestBase
   {
     // Live 2026-10-15: "active" 5 s after the switch, compressor 144 s — a slower start must not
     // be reset after the 3-min command cooldown.
-    Assert.Equal(ControlCommand.None, Decide(Input(switchOn: true, active: false, lastStart: Now.AddMinutes(-9))).Command);
-    Assert.Equal(ControlCommand.Stop, Decide(Input(switchOn: true, active: false, lastStart: Now.AddMinutes(-10))).Command);
+    Assert.Equal(ControlCommand.None, Decide(Input(switchOn: true, active: false, lastStart: Now.AddMinutes(-9), waitingSince: Now.AddMinutes(-9))).Command);
+    Assert.Equal(ControlCommand.Stop, Decide(Input(switchOn: true, active: false, lastStart: Now.AddMinutes(-10), waitingSince: Now.AddMinutes(-10))).Command);
   }
 
   [Fact]

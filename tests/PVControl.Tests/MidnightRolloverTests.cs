@@ -1,5 +1,6 @@
 using NetDeamon.apps;
 using NetDeamon.apps.PVControl;
+using NetDeamon.apps.PVControl.Predictions;
 using Xunit;
 
 namespace NetDeamonApps.Tests;
@@ -26,6 +27,25 @@ public class MidnightRolloverTests : TestBase
   [Fact]
   public void NeedsDayRollover_EmptyWindow_TrueInsteadOfThrowing() =>
     Assert.True(HouseEnergy.NeedsDayRollover(new Dictionary<DateTime, int>(), Today));
+
+  // ── PV power series ──────────────────────────────────────────
+
+  [Fact]
+  public void WhOfWatts_TheRepeatedHourInOctober_NoDuplicateKey()
+  {
+    // 2026-10-25: 02:00–03:00 comes twice (+02:00, then +01:00) — the local time as a key threw, the day had no forecast.
+    var summer = TimeSpan.FromHours(2); var winter = TimeSpan.FromHours(1);
+    var day = new DateTime(2026, 10, 25);
+    var watts = new Dictionary<DateTimeOffset, int>
+    {
+      [new(day.AddHours(2), summer)] = 0, [new(day.AddHours(2.5), summer)] = 0,
+      [new(day.AddHours(2), winter)] = 0, [new(day.AddHours(2.5), winter)] = 0,
+      [new(day.AddHours(12), winter)] = 1000, [new(day.AddHours(12.25), winter)] = 2000, [new(day.AddHours(12.5), winter)] = 0,
+    };
+    var wh = OpenMeteoSolarForecastPrediction.WhOfWatts(watts);
+    Assert.Equal(5, wh.Count);
+    Assert.Equal((250, 500, 0), (wh[day.AddHours(12)], wh[day.AddHours(12.25)], wh[day.AddHours(12.5)]));
+  }
 
   // ── PV template: stale entity data is never passed raw to ValidateData (OpenMeteoSolarForecastPrediction.PopulateData) ──
 

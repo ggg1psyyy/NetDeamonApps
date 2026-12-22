@@ -42,6 +42,13 @@ public sealed class RunningTotal(string entityId, double min = double.MinValue, 
     if (double.IsFinite(delta)) Added += delta;
   }
 
+  /// <summary>The value is this from now on (an average kept like the sums, not a sum); out of range: ignored.</summary>
+  /// <param name="value">The new value.</param>
+  public void Set(double value)
+  {
+    if (InRange(value)) (_start, Added) = (value, 0);
+  }
+
   /// <summary>A plausible start value.</summary>
   /// <param name="v">The value.</param>
   public bool InRange(double v) => double.IsFinite(v) && v >= min && v <= max;

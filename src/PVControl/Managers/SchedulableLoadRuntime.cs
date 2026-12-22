@@ -98,7 +98,8 @@ namespace NetDeamon.apps.PVControl.Managers
       && EnforceReadyByEntity.TryGetStateValue(out bool enforced) && enforced
       && HaState.TryParseTime(ReadyByEntity.State, out var t) ? t : null;
 
-
+    /// <summary>The settings a plan is made with, as HA has them now (<see cref="ReplanSnapshot.Settings"/>).</summary>
+    public LoadSettings Settings => new(Mode, TargetLevel, ReadyByTime);
 
     /// <summary>How long the level's last reading is used while its sensor is unavailable. Longer than the battery SoC's:
     /// the level moves only while the load runs (15 min of an 11-kW charge are 3–4 % of a car), and an HA restart left it

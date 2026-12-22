@@ -30,7 +30,7 @@ namespace NetDeamon.apps.PVControl
     private readonly AppSubscriptions _subscriptions = new();
     // PVControl instances created and not disposed: more than one is a health error (HealthChecks.Instances).
     private static int s_liveInstances;
-    // The DP shadow planner (Optimizer.DpShadow): computed and published next to the greedy plan, never steering.
+    // The DP planner (Optimizer.DpShadow): steers while select.pv_control_planner is dp, else only computed and published.
     private Optimizer.DpShadow? _dpShadow;
     /// <summary>The steering plan's decision for the running quarter, last cycle (HouseEnergy.SteeredState): the mode
     /// the DP plans from — its own while it steers, not the greedy plan's.</summary>
@@ -128,12 +128,7 @@ namespace NetDeamon.apps.PVControl
       // NetDaemon's cache can hold a value older than HA's after a (re)connect (SettledHaContext): re-read before
       // anything is restored or decided, and once more when HA's start has settled.
       await SettleStatesAsync("start", cancellationToken);
-      PVCC_Scheduler.Schedule(SettleAgainAfter, () =>
-      {
-        _ = SettleStatesAsync("settled", CancellationToken.None);
-        _startSettled = true;                                       // a total HA still has no number for is a new one
-        if (_house?.Totals is { } totals) totals.Settled = true;
-      });
+      PVCC_Scheduler.Schedule(SettleAgainAfter, () => { _ = SettleAgainAsync(); });
 
       int waitSeconds = 0;
       while (!PVCC_Config.BatterySoCEntity.TryGetStateValue<int>(out _))
@@ -174,7 +169,7 @@ namespace NetDeamon.apps.PVControl
       CreatePvForecast();
       await _house.SeedSoCHistoryAsync(cancellationToken);
       await SeedQuarterImportAsync(cancellationToken);
-      await RegisterControlSensors(false);
+      await RegisterControlSensors();
       #region Load settings from HA if available
 
       _house.Costs.SumExportEarningsEntity = _sumExportEarningsBruttoEntity;
@@ -182,9 +177,9 @@ namespace NetDeamon.apps.PVControl
       _house.Costs.SumImportCostEnergyOnlyEntity = _sumImportCostEnergyOnlyEntity;
       _house.Costs.SumImportCostNetworkOnlyEntity = _sumImportCostNetworkOnlyEntity;
       _house.Costs.SumImportExportNetCostEntity = _sumImportExportNetCostEntity;
+      _house.Costs.BatteryAvgCostEntity = _batteryAvgCostPerKwhEntity;
       _house.Costs.UseStore(_house.Totals);
       await PublishKnownTotalsAsync();
-      _house.Costs.BatteryAvgCostEntity = _batteryAvgCostPerKwhEntity;
 
       if (_forceChargeMaxPriceEntity.TryGetStateValue(out float maxPrice))
         _house.Prices.ForceChargeMaxPrice = maxPrice;
@@ -216,6 +211,7 @@ namespace NetDeamon.apps.PVControl
         _house.OpportunisticDischarge = enableOpp;
 
       #endregion
+      _house.FollowSensors();   // the totals and tariffs are restored: from here on the counters are booked
       #region Cost Logging DB
       // only enable if DB location is set
       if (!string.IsNullOrWhiteSpace(PVCC_Config.EnergyCostDBLocation))
@@ -304,14 +300,12 @@ namespace NetDeamon.apps.PVControl
         if (load.Config.AvailabilityEntity is not null)
         {
           PVCC_Logger.LogInformation("Subscribing to availability changes for {load} ({id})", load.Config.Name, load.Config.AvailabilityEntity.EntityId);
-          load.Config.AvailabilityEntity.StateChanges().SubscribeAsync(async _ =>
+          load.Config.AvailabilityEntity.StateChanges().SubscribeAsync(async _ => await BetweenCyclesAsync(() =>
           {
             load.RequestReplan("availability changed");
             load.ClearOffLatch();
-#if !DEBUG
-            await ScheduledOperations();
-#endif
-          });
+            return Task.CompletedTask;
+          }));
         }
       }
 
@@ -328,12 +322,9 @@ namespace NetDeamon.apps.PVControl
 
 #if DEBUG
       var x = _house.ProposedStateAt(DateTime.Now);
-      _house.UpdatePredictions(DateTime.Now);
+      _house.RunSimulation(DateTime.Now);
 #endif
     }
-    /// <summary>Applies a change of a PVControl control entity (mode, SoC limits, load settings, …) and requests a replan.</summary>
-    /// <param name="entity">The changed entity; null = ignored.</param>
-    /// <param name="newState">Its new state.</param>
     /// <summary>Handles the commands of a PVControl entity (<see cref="UserStateChanged(Entity?, string)"/>) until the app is disposed.</summary>
     /// <param name="entity">The command entity.</param>
     private async Task SubscribeCommandAsync(Entity entity) =>
@@ -352,20 +343,32 @@ namespace NetDeamon.apps.PVControl
       return ValueTask.CompletedTask;
     }
 
+    /// <summary>Applies a change of a PVControl control entity (mode, SoC limits, load settings, …) and requests a replan.</summary>
+    /// <param name="entity">The changed entity; null = ignored.</param>
+    /// <param name="newState">Its new state.</param>
     private async Task UserStateChanged(Entity? entity, string newState)
     {
-      if (_subscriptions.IsDisposed) return;   // a command already on its way to a disposed instance
       if (entity == null)
         return;
       PVCC_Logger.LogDebug("Entering UserStateChanged - Entity: {ent}, newState: {state}", entity.EntityId, newState);
-      // Applied between two cycles, never in the middle of one: the cycle's lock (review 2026-12-18 — a change mid-cycle
-      // gave a plan made with one EnforcePreferredSoC and the floor hold applied with another, or changed the tariff
-      // schedule while the cycle copied it). Waits for a running cycle; the cycle it triggers runs after the release.
+      await BetweenCyclesAsync(() => ApplyUserChangeAsync(entity, newState));
+    }
+
+    /// <summary>
+    /// Applies a change (a command, a load's availability) between two cycles, never in the middle of one, and runs a
+    /// cycle: the cycle's lock (review 2026-12-18 — a change mid-cycle gave a plan made with one EnforcePreferredSoC and
+    /// the floor hold applied with another, or changed the tariff schedule while the cycle copied it). Waits for a running
+    /// cycle; the cycle it triggers runs after the release.
+    /// </summary>
+    /// <param name="change">The change.</param>
+    private async Task BetweenCyclesAsync(Func<Task> change)
+    {
+      if (_subscriptions.IsDisposed) return;   // a change already on its way to a disposed instance
       await _schedLock.WaitAsync();
       try
       {
         if (_subscriptions.IsDisposed) return;   // disposed (a reload) while it waited: the old instance never acts again
-        await ApplyUserChangeAsync(entity, newState);
+        await change();
       }
       finally
       {
@@ -376,7 +379,7 @@ namespace NetDeamon.apps.PVControl
 #endif
     }
 
-    /// <summary>Applies a command of a PVControl entity (under the cycle's lock, <see cref="UserStateChanged"/>).</summary>
+    /// <summary>Applies a command of a PVControl entity (under the cycle's lock, <see cref="BetweenCyclesAsync"/>).</summary>
     /// <param name="entity">The command entity.</param>
     /// <param name="newState">Its new state.</param>
     private async Task ApplyUserChangeAsync(Entity entity, string newState)
@@ -933,7 +936,7 @@ namespace NetDeamon.apps.PVControl
     private ImportCap.QuarterResult? _lastOverCap;
     private double?[]? _costImportSince;
     /// <summary>The export counter as the cost log reads it (<see cref="CostTracker.CounterBooking"/>).</summary>
-    private readonly CounterReader _costExport = new();
+    private CounterReader _costExport = new();
     /// <summary>Mode published last (and since when): a started grid charge runs at least
     /// <see cref="InverterCommand.MinChargeRun"/>.</summary>
     private InverterState _publishedState = new(InverterModes.normal);
@@ -1160,6 +1163,21 @@ namespace NetDeamon.apps.PVControl
     /// <summary>A configured import price sensor has price data.</summary>
     private static bool HasPriceData() => PVCC_Config.CurrentImportPriceEntity is not null;
 
+    /// <summary>The second re-read; only after it a total HA still has no number for is a new one — with the re-read still
+    /// running, a total whose state it was about to correct started at 0 (review 2026-12-22).</summary>
+    private async Task SettleAgainAsync()
+    {
+      try
+      {
+        await SettleStatesAsync("settled", CancellationToken.None);
+      }
+      finally
+      {
+        _startSettled = true;
+        if (_house?.Totals is { } totals) totals.Settled = true;
+      }
+    }
+
     /// <summary>
     /// Re-reads all states from HA (GET /api/states) and corrects the ones NetDaemon's cache holds older
     /// (<see cref="SettledHaContext.Settle"/>); a failed read changes nothing.
@@ -1179,7 +1197,7 @@ namespace NetDeamon.apps.PVControl
           PVCC_Logger.LogWarning("States re-read ({when}): {count} entities older in NetDaemon's cache than in HA, corrected: {list}", when,
             corrected.Count, string.Join(", ", corrected.Take(20).Select(c => $"{c.EntityId} {c.Cached ?? "none"} → {c.Fresh}")));
       }
-      catch (Exception ex) when (ex is not OperationCanceledException)
+      catch (Exception ex) when (!ct.IsCancellationRequested)   // a request's timeout too (a TaskCanceledException): the start goes on
       {
         PVCC_Logger.LogWarning(ex, "States re-read ({when}) failed", when);
       }
@@ -1535,7 +1553,7 @@ namespace NetDeamon.apps.PVControl
       // Includes the day rollover of the load prediction after midnight (HouseEnergy.RunSimulation).
       _house.LoadMargin = LoadModel.NightForecastTracker.LoadMargin(_nightTracker.Nights) ?? PVCC_Config.LoadMarginPct / 100;
       await WaitForFirstPvSteeringAsync(now);
-      _house.UpdatePredictions(now);
+      _house.RunSimulation(now);
       PVCC_Logger.LogTrace("Finished Updating Predictions");
       // The plan that steers: the DP's while selected and fresh, else the greedy simulation's (the command chain is the same).
       await WaitForFirstDpPlanAsync(now);
@@ -1573,9 +1591,9 @@ namespace NetDeamon.apps.PVControl
       await PublishNeedToChargeAsync(charge, now);
       await PublishPredictionsAsync(now);
       await RollTariffsAsync(now);
+      _ = RunDpShadowIfDue(now);   // before the cost log: its DB failing (locked, disk full) left the DP without a run, stale after a few minutes
       await PublishPricesAsync(now);
       await LogCostsAsync(now);
-      _ = RunDpShadowIfDue(now);
       PVCC_Logger.LogTrace("Leave Schedule");
     }
 
@@ -1624,8 +1642,6 @@ namespace NetDeamon.apps.PVControl
       await PVCC_EntityManager.SetStateAsync(entity.EntityId, state);
     }
 
-    /// <summary>The schedulable loads' charge_now switches and their plan attributes.</summary>
-    /// <param name="now">Current time.</param>
     /// <summary>Every cycle before the planning (also while the SoC is unavailable): a running load the import cap or an
     /// off-grid phase pauses is switched off — the same rule as <see cref="PublishLoadsAsync"/>, nothing switched on.</summary>
     /// <param name="now">Current time.</param>
@@ -1642,6 +1658,8 @@ namespace NetDeamon.apps.PVControl
     /// <param name="load">The load.</param>
     private bool CapPaused(Managers.SchedulableLoadRuntime load) => load.ChargeNow && (_importCap.PauseExtraLoads || _offGrid.Paused);
 
+    /// <summary>The schedulable loads' charge_now switches and their plan attributes.</summary>
+    /// <param name="now">Current time.</param>
     private async Task PublishLoadsAsync(DateTime now)
     {
       foreach (var load in _house.SchedulableLoads)
@@ -1759,7 +1777,7 @@ namespace NetDeamon.apps.PVControl
       var simMinSoCTime = futureSoCEntries.Count > 0 ? futureSoCEntries.MinBy(s => s.Value).Key : now;
       var attr_Charge = new
       {
-        minimal_SoC_allowed = _house.Battery.AbsoluteMinimalSoC.ToString(CultureInfo.InvariantCulture) + "%",
+        absolute_min_soc = _house.Battery.AbsoluteMinimalSoC.ToString(CultureInfo.InvariantCulture) + "%",
         preferred_SoC = _house.Battery.PreferredMinimalSoC.ToString(CultureInfo.InvariantCulture) + "%",
         minimal_estimated_SoC = simMinSoC.ToString(CultureInfo.InvariantCulture) + "%",
         at_time = simMinSoCTime.ToISO8601(),
@@ -1997,14 +2015,13 @@ namespace NetDeamon.apps.PVControl
       {
         try
         {
-          if (await shadow.RunAsync(sim, now, running, tariffs) is { } report && shadow.Latest is { } latest
-              && ReferenceEquals(latest.Report, report) && latest.Plan is var plan && !_subscriptions.IsDisposed)   // this run's plan
+          if (await shadow.RunAsync(sim, now, running, tariffs) is { } run && !_subscriptions.IsDisposed)
           {
-            await PVCC_EntityManager.SetAttributesAsync(entity.EntityId, Optimizer.DpShadow.Attributes(report));
+            await PVCC_EntityManager.SetAttributesAsync(entity.EntityId, Optimizer.DpShadow.Attributes(run.Report));
             await PublishDpModeAsync(DateTime.Now, force: true);
-            var soc = Optimizer.DpShadow.PredictedSoc(plan, todayAndTomorrow, sim);
-            await PVCC_EntityManager.SetStateAsync(socEntity.EntityId, plan.Slots[0].SocPct.ToString(CultureInfo.InvariantCulture));
-            await PVCC_EntityManager.SetAttributesAsync(socEntity.EntityId, Optimizer.DpShadow.PredictedSocAttributes(soc, now, report.ComputedAt));
+            var soc = Optimizer.DpShadow.PredictedSoc(run.Plan, todayAndTomorrow, sim);
+            await PVCC_EntityManager.SetStateAsync(socEntity.EntityId, run.Plan.Slots[0].SocPct.ToString(CultureInfo.InvariantCulture));
+            await PVCC_EntityManager.SetAttributesAsync(socEntity.EntityId, Optimizer.DpShadow.PredictedSocAttributes(soc, now, run.Report.ComputedAt));
             // A run asked for by a user change: one more cycle, so the inverter command follows the new plan right away.
             if (requested && _planner == Optimizer.Planner.dp)
               await ScheduledOperations();
@@ -2012,7 +2029,7 @@ namespace NetDeamon.apps.PVControl
         }
         catch (Exception ex)
         {
-          PVCC_Logger.LogWarning(ex, "DP shadow failed (the greedy plan is unaffected)");
+          PVCC_Logger.LogWarning(ex, "DP plan failed (the last one steers until it is stale, then the greedy plan)");
         }
       });
     }
@@ -2039,10 +2056,6 @@ namespace NetDeamon.apps.PVControl
         done && _dpShadow?.LastPlan is not null ? "ready" : "not ready, greedy steers meanwhile", sw.ElapsedMilliseconds);
     }
 
-    /// <summary>A tariff select's schedule after a restart: the select's state is the chosen tariff, its attributes the
-    /// active one, when the choice takes effect, and the tariff before the last switch.</summary>
-    /// <param name="entity">The select.</param>
-    /// <param name="start">The YAML's tariff (first start).</param>
     /// <summary>Whether the running tariff (in force or chosen) is not the YAML's default — then the YAML no longer says
     /// what runs (logged at start; the select keeps the choice, the default only seeds a new select).</summary>
     /// <param name="active">Tariff in force.</param>
@@ -2051,6 +2064,10 @@ namespace NetDeamon.apps.PVControl
     public static bool TariffDiffersFromDefault<T>(T active, T chosen, T yamlDefault) where T : struct, Enum =>
       !EqualityComparer<T>.Default.Equals(active, yamlDefault) || !EqualityComparer<T>.Default.Equals(chosen, yamlDefault);
 
+    /// <summary>A tariff select's schedule after a restart: the select's state is the chosen tariff, its attributes the
+    /// active one, when the choice takes effect, and the tariff before the last switch.</summary>
+    /// <param name="entity">The select.</param>
+    /// <param name="start">The YAML's tariff (first start).</param>
     private static TariffSchedule<T> RestoreTariff<T>(Entity entity, T start) where T : struct, Enum
     {
       string? Attr(string name) => entity.TryGetJsonAttribute(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : null;
@@ -2119,10 +2136,11 @@ namespace NetDeamon.apps.PVControl
       if (!import && !export) return;
       PVCC_Logger.LogInformation("Tariffs now: import {Import}, export {Export}", _house.Prices.ImportTariffs.Active, _house.Prices.ExportTariffs.Active);
       _house.RequestReplan("tariff switch");
-      _dpShadow?.RequestRun();
     }
 
-    /// <summary>The cost log: one row per quarter (import/export totals and increases, the prices) in the energy costs DB.</summary>
+    /// <summary>The cost log: one row per quarter (import/export totals and increases, the prices) in the energy costs DB.
+    /// The counters move on only once the row is in the DB: a failed insert is repeated in the next cycle with the whole
+    /// quarter's energy (it was lost — the retry counted from the failed row's readings, review 2026-12-22).</summary>
     /// <param name="now">Current time.</param>
     private async Task LogCostsAsync(DateTime now)
     {
@@ -2136,10 +2154,11 @@ namespace NetDeamon.apps.PVControl
           _costImportSince ??= importCounter.SnapshotFrom((_lastCostsEntry.GridImportTotal ?? 0) / 1000.0);
           float gridImport = (float)((importCounter.IncreaseSince(_costImportSince) ?? 0) * 1000);
           float totalImportEnergy = importCounter.ActiveValue is { } kwh ? (float)(kwh * 1000) : _lastCostsEntry.GridImportTotal ?? 0;
-          _costImportSince = importCounter.Snapshot();
+          var importRead = importCounter.Snapshot();
+          var exportReader = _costExport.Copy();
           // An unavailable export counter or an unconfirmed drop keeps the last total and books 0 (the import side falls
           // back the same way).
-          var (totalExportEnergy, gridExport) = CostTracker.CounterBooking(_costExport,
+          var (totalExportEnergy, gridExport) = CostTracker.CounterBooking(exportReader,
             PVCC_Config.TotalExportEnergyEntity.TryGetStateValue(out float exportNow) ? exportNow : null, _lastCostsEntry.GridExportTotal);
           var basePriceEntry = _house.Prices.PriceListNetto.OrderBy(p => p.StartTime).LastOrDefault(p => p.StartTime < _nextQuarterHour);
           var basePrice = basePriceEntry.Price;
@@ -2158,7 +2177,7 @@ namespace NetDeamon.apps.PVControl
             ExportPriceTotal = _house.Prices.CalculateBruttoPriceExport(basePrice, true, basePriceEntry.StartTime),
           };
           await db.InsertAsync(currentCost);
-          _lastCostsEntry = currentCost;
+          (_costImportSince, _costExport, _lastCostsEntry) = (importRead, exportReader, currentCost);
           PVCC_Logger.LogDebug("Saved energy costs to DB - PriceEntry: {pr}", basePriceEntry.StartTime + " - " + basePriceEntry.EndTime);
         }
         _nextQuarterHour = now.GetNextQuarterHour();
@@ -2220,101 +2239,86 @@ namespace NetDeamon.apps.PVControl
     }
 
     /// <summary>Registers PVControl's HA entities (sensors, selects, numbers, switches) via MQTT and reads their current values.</summary>
-    /// <param name="reset">Re-register all entities (drops their configuration in HA).</param>
-    private async Task RegisterControlSensors(bool reset = false)
+    private async Task RegisterControlSensors()
     {
-      await RegisterStatusSensorsAsync(reset);
-      await RegisterControlsAsync(reset);
-      await RegisterPriceSensorsAsync(reset);
-      await RegisterBatteryAndPredictionSensorsAsync(reset);
-      await RegisterLoadEntitiesAsync(reset);
+      await RegisterStatusSensorsAsync();
+      await RegisterControlsAsync();
+      await RegisterPriceSensorsAsync();
+      await RegisterBatteryAndPredictionSensorsAsync();
+      await RegisterLoadEntitiesAsync();
     }
 
     /// <summary>Version, health, price publication, import cap, VPP curve and load forecast sensors.</summary>
-    /// <param name="reset">Re-register (drops their configuration in HA).</param>
-    private async Task RegisterStatusSensorsAsync(bool reset)
+    private async Task RegisterStatusSensorsAsync()
     {
       // Deployed build: republished on every start so the device's "Firmware" follows it too.
       var version = await RegisterSensor("sensor.pv_control_version", "Version", null, "mdi:tag-outline", republish: true);
       if (_dpShadow is not null)
       {
-        _dpShadowEntity = await RegisterSensor("sensor.pv_control_dp_shadow", "DP shadow plan", null, "mdi:chart-timeline-variant-shimmer",
-          reRegister: reset);
+        _dpShadowEntity = await RegisterSensor("sensor.pv_control_dp_shadow", "DP shadow plan", null, "mdi:chart-timeline-variant-shimmer");
         // Its own sensor: the predicted SoC alone is as large as the greedy one's (just under the recorder's 16 kB).
         _dpShadowSocEntity = await RegisterSensor("sensor.pv_control_dp_shadow_predicted_soc", "DP shadow predicted SoC", "Battery",
-          "mdi:calendar-question", addConfig: new { unit_of_measurement = "%" }, defaultValue: "0", reRegister: reset);
+          "mdi:calendar-question", addConfig: new { unit_of_measurement = "%" }, defaultValue: "0");
       }
       await PVCC_EntityManager.SetStateAsync(version.EntityId, AppVersion.Of(GetType().Assembly));
       PVCC_Logger.LogInformation("PVControl version {Version}", AppVersion.Of(GetType().Assembly));
       _healthEntity = await RegisterSensor("sensor.pv_control_health", "Health", "ENUM", "mdi:heart-pulse",
         addConfig: new { options = Enum.GetNames<HealthLevel>() },
-        defaultValue: HealthLevel.ok.ToString(),
-        reRegister: reset);
+        defaultValue: HealthLevel.ok.ToString());
       RestoreHealthIssues();
-      _pricePublicationEntity = await RegisterSensor("sensor.pv_control_price_publication", "Price publication (tomorrow)", null, "mdi:clock-check-outline",
-        reRegister: reset);
+      _pricePublicationEntity = await RegisterSensor("sensor.pv_control_price_publication", "Price publication (tomorrow)", null, "mdi:clock-check-outline");
       RestorePricePublications();
       _importQuarterEntity = await RegisterSensor("sensor.pv_control_import_quarter", "Import this quarter", "power", "mdi:transmission-tower-import",
-        addConfig: new { unit_of_measurement = "kW" }, reRegister: reset);
+        addConfig: new { unit_of_measurement = "kW" });
       _importMonthPeakEntity = await RegisterSensor("sensor.pv_control_import_month_peak", "Import peak this month", "power", "mdi:chart-bell-curve",
-        addConfig: new { unit_of_measurement = "kW" }, reRegister: reset);
+        addConfig: new { unit_of_measurement = "kW" });
       RestoreMonthPeak();
       _vppCurveEntity = await RegisterSensor("sensor.pv_control_vpp_charge_limit", "VPP charge limit", "power", "mdi:battery-charging-medium",
-        addConfig: new { unit_of_measurement = "W" }, reRegister: reset);
+        addConfig: new { unit_of_measurement = "W" });
       RestoreVppCurve();
       if (_house.WeatherLoad is not null)
       {
         _loadForecastEntity = await RegisterSensor("sensor.pv_control_load_forecast", "Load forecast (night)", "energy", "mdi:home-thermometer-outline",
-          addConfig: new { unit_of_measurement = "kWh" }, reRegister: reset);
+          addConfig: new { unit_of_measurement = "kWh" });
         RestoreNights();
       }
       if (_pvForecast is not null)
         _pvForecastEntity = await RegisterSensor("sensor.pv_control_pv_forecast", "PV forecast tomorrow (corrected)", "energy", "mdi:solar-power-variant",
-          addConfig: new { unit_of_measurement = "kWh" }, reRegister: reset);
+          addConfig: new { unit_of_measurement = "kWh" });
     }
 
     /// <summary>The user's controls (mode override, switches, numbers), the mode sensor (the inverter command, restored) and its two switches.</summary>
-    /// <param name="reset">Re-register (drops their configuration in HA).</param>
-    private async Task RegisterControlsAsync(bool reset)
+    private async Task RegisterControlsAsync()
     {
       _overrideModeEntity = await RegisterSensor("select.pv_control_mode_override", "Mode Override", "select", "mdi:form-select",
         addConfig: new { options = Enum.GetNames<InverterModes>() },
-        defaultValue: InverterModes.automatic.ToString(),
-        reRegister: reset);
+        defaultValue: InverterModes.automatic.ToString());
       // Which plan steers the battery: the greedy simulation or the DP plan (falls back to greedy when it's stale).
       _plannerEntity = await RegisterSensor("select.pv_control_planner", "Planner", "select", "mdi:chart-timeline-variant-shimmer",
         addConfig: new { options = Enum.GetNames<Optimizer.Planner>() },
-        defaultValue: Optimizer.Planner.greedy.ToString(),
-        reRegister: reset);
+        defaultValue: Optimizer.Planner.greedy.ToString());
 
       // The supply contracts' tariffs (prices: PVControl.yaml); a choice takes effect at TariffSwitchTime.
       _importTariffEntity = await RegisterSensor("select.pv_control_import_tariff", "Import tariff", "select", "mdi:cash-clock",
         addConfig: new { options = Enum.GetNames<ImportTariff>() },
-        defaultValue: PVCC_Config.ImportTariffDefault.ToString(),
-        reRegister: reset);
+        defaultValue: PVCC_Config.ImportTariffDefault.ToString());
       _exportTariffEntity = await RegisterSensor("select.pv_control_export_tariff", "Export tariff", "select", "mdi:cash-plus",
         addConfig: new { options = Enum.GetNames<ExportTariff>() },
-        defaultValue: PVCC_Config.ExportTariffDefault.ToString(),
-        reRegister: reset);
+        defaultValue: PVCC_Config.ExportTariffDefault.ToString());
 
       // A button (a switch until 2026-11-17: it only ever went on and back off; the old one is retired).
-      _tariffApplyNowEntity = await RegisterSensor("button.pv_control_tariff_apply_now", "Apply tariff choice now", null, "mdi:cash-fast",
-        reRegister: reset);
+      _tariffApplyNowEntity = await RegisterSensor("button.pv_control_tariff_apply_now", "Apply tariff choice now", null, "mdi:cash-fast");
 
       _forceChargeEntity = await RegisterSensor("switch.pv_control_force_charge_at_cheapest_period", "Battery top-up", "switch", "mdi:transmission-tower",
-        defaultValue: "OFF",
-        reRegister: reset);
+        defaultValue: "OFF");
       // The top-up's ready-by time; never set = the next start of PV.
-      _topUpReadyByEntity = await RegisterSensor("time.pv_control_topup_ready_by", "Battery top-up - Ready By", null, "mdi:clock-end",
-        reRegister: reset);
+      _topUpReadyByEntity = await RegisterSensor("time.pv_control_topup_ready_by", "Battery top-up - Ready By", null, "mdi:clock-end");
 
       _enforcePreferredSocEntity = await RegisterSensor("switch.pv_control_enforce_preferred_soc", "Enforce the preferred SoC", "switch", "mdi:battery-plus-variant",
-        defaultValue: "OFF",
-        reRegister: reset);
+        defaultValue: "OFF");
 
       _enableOpportunisticExport = await RegisterSensor("switch.pv_control_enable_opportunistic_export", "Enable opportunistic Export", "switch", "mdi:home-export-outline",
-        defaultValue: "OFF",
-        reRegister: reset);
+        defaultValue: "OFF");
 
       _forceChargeMaxPriceEntity = await RegisterSensor("number.pv_control_max_price_for_forcecharge", "Max price for force charge", "monetary", "mdi:currency-eur",
         addConfig: new
@@ -2326,8 +2330,7 @@ namespace NetDeamon.apps.PVControl
           unit_of_measurement = "€/kWh",
           mode = "slider",
         },
-        defaultValue: "0.25",
-        reRegister: reset);
+        defaultValue: "0.25");
 
       _forceChargeTargetSoCEntity = await RegisterSensor("number.pv_control_forcecharge_target_soc", "Force charge target SoC", "battery", "mdi:battery-alert",
         addConfig: new
@@ -2339,8 +2342,7 @@ namespace NetDeamon.apps.PVControl
           unit_of_measurement = "%",
           mode = "slider",
         },
-        defaultValue: "50",
-        reRegister: reset);
+        defaultValue: "50");
 
       _prefBatterySoCEntity = await RegisterSensor("number.pv_control_preferredbatterycharge", "Preferred min SoC", "battery", "mdi:battery-unknown",
         addConfig: new
@@ -2352,103 +2354,88 @@ namespace NetDeamon.apps.PVControl
           unit_of_measurement = "%",
           mode = "slider",
         },
-        defaultValue: "30",
-        reRegister: reset);
+        defaultValue: "30");
 
       _modeEntity = await RegisterSensor("sensor.pv_control_mode", "Mode", "ENUM", "mdi:form-select",
         addConfig: new { options = Enum.GetNames<InverterModes>().Where(m => m != nameof(InverterModes.automatic)).ToArray() }, // automatic is the override's "none"
-        defaultValue: InverterModes.normal.ToString(),
-        reRegister: reset);
+        defaultValue: InverterModes.normal.ToString());
       RestoreInverterCommand();
       
       _battChargeEnabledEntity = await RegisterSensor("binary_sensor.pv_control_battery_charging_enabled", "Battery Charging Eabled", "power", "mdi:power-plug-battery-outline",
-        defaultValue: "ON",
-        reRegister: reset);
+        defaultValue: "ON");
 
       _exportAllowedEntity = await RegisterSensor("binary_sensor.pv_control_export_allowed", "Export Allowed", "power", "mdi:transmission-tower-export",
-        defaultValue: "ON",
-        reRegister: reset);
+        defaultValue: "ON");
     }
 
     /// <summary>Price and cost sensors.</summary>
-    /// <param name="reset">Re-register (drops their configuration in HA).</param>
-    private async Task RegisterPriceSensorsAsync(bool reset)
+    private async Task RegisterPriceSensorsAsync()
     {
       _currentImportPriceBruttoEntity = await RegisterSensor("sensor.pv_control_current_import_price_brutto", "Current energy import price (brutto)", "MONETARY", "mdi:currency-eur",
         addConfig: new
         {
           unit_of_measurement = "€/kWh",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _currentMarketPriceEntity = await RegisterSensor("sensor.pv_control_current_market_price", "Current market price (netto)", "MONETARY", "mdi:chart-line",
         addConfig: new
         {
           unit_of_measurement = "€/kWh",
         },
-        defaultValue: UnknownState,
-        reRegister: reset);
+        defaultValue: UnknownState);
 
       _activeNetworkPricePeriodEntity = await RegisterSensor("sensor.pv_control_active_network_price_period", "Active network price period", null, "mdi:calendar-clock",
-        defaultValue: "Standard",
-        reRegister: reset);
+        defaultValue: "Standard");
 
       _currentExportPriceBruttoEntity = await RegisterSensor("sensor.pv_control_current_export_price_brutto", "Current energy export price (brutto)", "MONETARY", "mdi:currency-eur",
         addConfig: new
         {
           unit_of_measurement = "€/kWh",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _sumExportEarningsBruttoEntity = await RegisterSensor("sensor.pv_control_sum_export_earnings_brutto", "Sum of export earnings (brutto)", "MONETARY", "mdi:currency-eur",
         addConfig: new
         {
           unit_of_measurement = "€",
           state_class = "total",
-        },
-        reRegister: reset);
+        });
 
       _sumImportCostBruttoEntity = await RegisterSensor("sensor.pv_control_sum_import_cost_brutto", "Sum of import costs (brutto)", "MONETARY", "mdi:currency-eur",
         addConfig: new
         {
           unit_of_measurement = "€",
           state_class = "total",
-        },
-        reRegister: reset);
+        });
 
       _sumImportCostEnergyOnlyEntity = await RegisterSensor("sensor.pv_control_sum_import_cost_energy_only", "Sum of import costs (energy only)", "MONETARY", "mdi:currency-eur",
         addConfig: new
         {
           unit_of_measurement = "€",
           state_class = "total",
-        },
-        reRegister: reset);
+        });
 
       _sumImportCostNetworkOnlyEntity = await RegisterSensor("sensor.pv_control_sum_import_cost_network_only", "Sum of import costs (network only)", "MONETARY", "mdi:currency-eur",
         addConfig: new
         {
           unit_of_measurement = "€",
           state_class = "total",
-        },
-        reRegister: reset);
+        });
 
       _sumImportExportNetCostEntity = await RegisterSensor("sensor.pv_control_sum_import_export_net_cost", "Sum of net import/export costs", "MONETARY", "mdi:currency-eur",
         addConfig: new
         {
           unit_of_measurement = "€",
           state_class = "total",
-        },
-        reRegister: reset);
+        });
 
       _batteryAvgCostPerKwhEntity = await RegisterSensor("sensor.pv_control_battery_avg_cost_per_kwh", "Battery average stored energy cost", "MONETARY", "mdi:battery-unknown",
         addConfig: new
         {
           unit_of_measurement = "€/kWh",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _bestExportPriceEntity = await RegisterSensor("sensor.pv_control_best_export_price_today", "Best (highest) export price today", "MONETARY", "mdi:currency-eur",
         addConfig: new
@@ -2456,8 +2443,7 @@ namespace NetDeamon.apps.PVControl
           unit_of_measurement = "€/kWh",
           state_class = "total", // state class 'measurement' which is impossible considering device class ('monetary') ... why the hell ever ...
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _bestImportPriceEntity = await RegisterSensor("sensor.pv_control_best_import_price_today", "Best (lowest) import price today", "MONETARY", "mdi:currency-eur",
         addConfig: new
@@ -2465,139 +2451,120 @@ namespace NetDeamon.apps.PVControl
           unit_of_measurement = "€/kWh",
           state_class = "total",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
     }
 
     /// <summary>Battery status, need-to-charge and prediction sensors.</summary>
-    /// <param name="reset">Re-register (drops their configuration in HA).</param>
-    private async Task RegisterBatteryAndPredictionSensorsAsync(bool reset)
+    private async Task RegisterBatteryAndPredictionSensorsAsync()
     {
       _battery_StatusEntity = await RegisterSensor("sensor.pv_control_battery_status", "Battery Status", "ENUM", "mdi:battery-charging",
         addConfig: new { options = Enum.GetNames<BatteryStatuses>() },
-        defaultValue: BatteryStatuses.unknown.ToString(),
-        reRegister: reset);
+        defaultValue: BatteryStatuses.unknown.ToString());
 
       _battery_RemainingTimeEntity = await RegisterSensor("sensor.pv_control_battery_remainingtime", "Battery - remaining time", "DURATION", "mdi:timer-alert",
         addConfig: new
         {
           unit_of_measurement = "min",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _needToChargeFromGridTodayEntity = await RegisterSensor("binary_sensor.pv_control_need_to_charge_from_grid_today", "Need to charge from Grid today", "battery_charging", "mdi:transmission-tower-import",
-        defaultValue: "OFF",
-        reRegister: reset);
+        defaultValue: "OFF");
 
       _battery_RemainingEnergyEntity = await RegisterSensor("sensor.pv_control_battery_remainingenergy", "Battery - available energy", "Energy", "mdi:lightning-bolt-outline",
         addConfig: new
         {
           unit_of_measurement = "Wh",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_EstimatedMaxSoCTodayEntity = await RegisterSensor("sensor.pv_control_info_max_soc_today", "Estimated Max SoC Today", "Battery", "mdi:battery-charging-90",
         addConfig: new
         {
           unit_of_measurement = "%",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_EstimatedMinSoCTodayEntity = await RegisterSensor("sensor.pv_control_info_min_soc_today", "Estimated Min SoC Today", "Battery", "mdi:battery-charging-20",
         addConfig: new
         {
           unit_of_measurement = "%",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_EstimatedMaxSoCTomorrowEntity = await RegisterSensor("sensor.pv_control_info_max_soc_tomorrow", "Estimated Max SoC Tomorrow", "Battery", "mdi:battery-charging-90",
         addConfig: new
         {
           unit_of_measurement = "%",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_EstimatedMinSoCTomorrowEntity = await RegisterSensor("sensor.pv_control_info_min_soc_tomorrow", "Estimated Min SoC Tomorrow", "Battery", "mdi:battery-charging-20",
         addConfig: new
         {
           unit_of_measurement = "%",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_PredictedSoCEntity = await RegisterSensor("sensor.pv_control_info_predicted_soc", "Predicted SoC Now", "Battery", "mdi:calendar-question",
         addConfig: new
         {
           unit_of_measurement = "%",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_SoCSnapshotEntity = await RegisterSensor("sensor.pv_control_info_soc_snapshot", "SoC Snapshot (Midnight Prediction)", "Battery", "mdi:calendar-clock",
         addConfig: new
         {
           unit_of_measurement = "%",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_PredictedChargeEntity = await RegisterSensor("sensor.pv_control_info_predicted_charge", "Predicted Charge Until Now", "Energy", "mdi:solar-power-variant",
         addConfig: new
         {
           unit_of_measurement = "Wh",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_PredictedDischargeEntity = await RegisterSensor("sensor.pv_control_info_predicted_discharge", "Predicted Discharge Until Now", "Energy", "mdi:home-lightbulb-outline",
         addConfig: new
         {
           unit_of_measurement = "Wh",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_chargeTodayEntity = await RegisterSensor("sensor.pv_control_estimated_remaining_charge_today", "Estimated remaining charge today", "Energy", "mdi:solar-power",
         addConfig: new
         {
           unit_of_measurement = "Wh",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_chargeTomorrowEntity = await RegisterSensor("sensor.pv_control_estimated_charge_tomorrow", "Estimated charge tomorrow", "Energy", "mdi:solar-power",
         addConfig: new
         {
           unit_of_measurement = "Wh",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_dischargeTodayEntity = await RegisterSensor("sensor.pv_control_estimated_remaining_discharge_today", "Estimated remaining discharge today", "Energy", "mdi:home-lightning-bolt",
         addConfig: new
         {
           unit_of_measurement = "Wh",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
 
       _info_dischargeTomorrowEntity = await RegisterSensor("sensor.pv_control_estimated_discharge_tomorrow", "Estimated discharge tomorrow", "Energy", "mdi:home-lightning-bolt",
         addConfig: new
         {
           unit_of_measurement = "Wh",
         },
-        defaultValue: "0",
-        reRegister: reset);
+        defaultValue: "0");
     }
 
     /// <summary>Each schedulable load's entities (mode, target, ready-by, charge_now, totals, learned values) and the warm-water controller's.</summary>
-    /// <param name="reset">Re-register (drops their configuration in HA).</param>
-    private async Task RegisterLoadEntitiesAsync(bool reset)
+    private async Task RegisterLoadEntitiesAsync()
     {
       foreach (var meter in _house.CostMeters)
       {
@@ -2605,8 +2572,7 @@ namespace NetDeamon.apps.PVControl
           $"sensor.pv_control_{meter.Config.Slug}_total_cost",
           $"{meter.Config.Name} - Total Cost",
           "monetary", "mdi:cash",
-          addConfig: new { unit_of_measurement = "€" },
-          reRegister: reset);
+          addConfig: new { unit_of_measurement = "€" });
         SeedTotal(meter.Total, meter.TotalCostEurEntity, meter.Config.Name);
       }
 
@@ -2619,8 +2585,7 @@ namespace NetDeamon.apps.PVControl
             $"{load.Config.Name} - Mode",
             "select", load.Config.Icon,
             addConfig: new { options = Enum.GetNames<LoadSchedulingMode>() },
-            defaultValue: LoadSchedulingMode.Off.ToString(),
-            reRegister: reset);
+            defaultValue: LoadSchedulingMode.Off.ToString());
 
         if (!load.Config.TargetLevel.HasValue)
           load.TargetLevelEntity = await RegisterSensor(
@@ -2637,31 +2602,27 @@ namespace NetDeamon.apps.PVControl
               unit_of_measurement = load.Config.LevelUnit,
               mode = "slider",
             },
-            defaultValue: load.Config.TargetLevelDefault.ToString(CultureInfo.InvariantCulture),
-            reRegister: reset);
+            defaultValue: load.Config.TargetLevelDefault.ToString(CultureInfo.InvariantCulture));
 
         load.ReadyByEntity = await RegisterSensor(
           $"time.pv_control_{load.Slug}_ready_by",
           $"{load.Config.Name} - Ready By",
           null, "mdi:clock-end",
-          defaultValue: "07:00:00",
-          reRegister: reset);
+          defaultValue: "07:00:00");
 
         load.EnforceReadyByEntity = await RegisterSensor(
           $"switch.pv_control_{load.Slug}_enforce_ready_by",
           $"{load.Config.Name} - Enforce Ready By",
           "switch", "mdi:clock-check",
-          defaultValue: "OFF",
-          reRegister: reset);
+          defaultValue: "OFF");
 
         load.ChargeNowEntity = await RegisterSensor(
           $"binary_sensor.pv_control_{load.Slug}_charge_now",
           $"{load.Config.Name} - Charge Now",
           load.Config.ChargeNowDeviceClass, load.Config.Icon,
-          defaultValue: "OFF",
-          reRegister: reset);
+          defaultValue: "OFF");
         // The session as it was before a restart: a running one goes on as running (its latches, supply and planned start).
-        if (!reset && load.ChargeNowEntity.TryGetJsonAttribute("restore_state", out var rs) && rs.ValueKind == System.Text.Json.JsonValueKind.String
+        if (load.ChargeNowEntity.TryGetJsonAttribute("restore_state", out var rs) && rs.ValueKind == System.Text.Json.JsonValueKind.String
             && Managers.RestoreState.FromJson<Managers.LoadSessionState>(rs.GetString()) is { } session)
         {
           session.ApplyTo(load, DateTime.Now);
@@ -2675,15 +2636,13 @@ namespace NetDeamon.apps.PVControl
             $"sensor.pv_control_{load.Slug}_total_energy",
             $"{load.Config.Name} - Total Energy",
             "Energy", load.Config.Icon,
-            addConfig: new { unit_of_measurement = "kWh", state_class = "total_increasing" },
-            reRegister: reset);
+            addConfig: new { unit_of_measurement = "kWh", state_class = "total_increasing" });
 
           load.TotalCostEurEntity = await RegisterSensor(
             $"sensor.pv_control_{load.Slug}_total_cost",
             $"{load.Config.Name} - Total Cost",
             "monetary", load.Config.Icon,
-            addConfig: new { unit_of_measurement = "€" },
-            reRegister: reset);
+            addConfig: new { unit_of_measurement = "€" });
 
           SeedTotal(load.EnergyTotal, load.TotalEnergyKwhEntity, load.Config.Name);
           SeedTotal(load.CostTotal, load.TotalCostEurEntity, load.Config.Name);
@@ -2696,8 +2655,7 @@ namespace NetDeamon.apps.PVControl
           $"{load.Config.Name} - Energy per {load.Config.LevelUnit}",
           null, "mdi:lightning-bolt",
           addConfig: new { min = 0.001, max = 10, step = 0.001, mode = "box", unit_of_measurement = $"kWh/{load.Config.LevelUnit}" },
-          defaultValue: load.Config.EnergyPerLevelUnitKwhDefault.ToString("F3", CultureInfo.InvariantCulture),
-          reRegister: reset);
+          defaultValue: load.Config.EnergyPerLevelUnitKwhDefault.ToString("F3", CultureInfo.InvariantCulture));
         if (load.EnergyPerLevelEntity.TryGetStateValue(out float savedPerLevel, numericalGetBaseValue: false) && savedPerLevel > 0)
           load.EnergyPerLevelKwh = savedPerLevel;
 
@@ -2706,14 +2664,13 @@ namespace NetDeamon.apps.PVControl
           $"{load.Config.Name} - Charge Power",
           "power", "mdi:flash",
           addConfig: new { min = 0, max = 50000, step = 10, mode = "box", unit_of_measurement = "W" },
-          defaultValue: load.Config.AvgPowerWDefault.ToString(CultureInfo.InvariantCulture),
-          reRegister: reset);
+          defaultValue: load.Config.AvgPowerWDefault.ToString(CultureInfo.InvariantCulture));
         if (load.ChargePowerEntity.TryGetStateValue(out int savedPower, numericalGetBaseValue: false) && savedPower > 0)
           load.LearnedPower = savedPower;
       }
 
       if (_house.WarmWater is not null)
-        await _house.WarmWater.RegisterEntitiesAsync(reset);
+        await _house.WarmWater.RegisterEntitiesAsync();
     }
   }
 }

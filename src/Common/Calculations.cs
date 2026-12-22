@@ -137,7 +137,6 @@ namespace NetDeamon.apps
     }
   }
 
-  /// <summary>Battery state of charge (%) and energy (Wh).</summary>
   /// <summary>
   /// A meter read one reading at a time (the live counters): each reading's increase, by the rule of
   /// <see cref="Energy.CounterIncrease"/> — a drop below 90 % of the base is a reset only if the next reading stays
@@ -169,6 +168,9 @@ namespace NetDeamon.apps
       return reading;
     }
 
+    /// <summary>A copy to read on with: this one stays as it is until the caller takes the copy over (a booking that may fail).</summary>
+    public CounterReader Copy() => (CounterReader)MemberwiseClone();
+
     private float Take(float reading)
     {
       float increase = reading - _base;
@@ -177,6 +179,7 @@ namespace NetDeamon.apps
     }
   }
 
+  /// <summary>Battery state of charge (%) and energy (Wh).</summary>
   public static class Soc
   {
     /// <summary>Energy of a state of charge.</summary>

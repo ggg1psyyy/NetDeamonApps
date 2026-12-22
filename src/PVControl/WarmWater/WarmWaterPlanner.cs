@@ -73,6 +73,7 @@ public static class WarmWaterPlanner
   /// <summary>Penalty per K below a comfort minimum, per slot. Far above any heating cost, so a window is only missed when it can't be met.</summary>
   public const float DeficitPenaltyPerK = 10f;
   const int SlotMinutes = TimeRange.SlotMinutes;
+  const int ProbeSlots = 2;   // slots priced by one probe (speed)
 
   /// <summary>Cost of one kWh of heating per slot: what heating in that slot adds (<see cref="ILoadPricer"/>; the greedy
   /// simulation's <see cref="SimulationResult.NetGridCostVs"/> without one), never below 0.</summary>
@@ -81,16 +82,15 @@ public static class WarmWaterPlanner
   /// <param name="slots">Slot starts to price.</param>
   /// <param name="now">Current time (the first slot from here on).</param>
   /// <param name="powerW">Heating power, W.</param>
-  /// <param name="probeSlots">Slots priced by one simulation (speed).</param>
   /// <param name="pricer">The pricer; null: the greedy simulation's (each probe then runs one).</param>
   /// <returns>€/kWh per slot.</returns>
   public static float[] HeatingPricesPerKwh(SimulationInput baseInput, SimulationResult baseline, IReadOnlyList<DateTime> slots, DateTime now, int powerW,
-    int probeSlots = 2, ILoadPricer? pricer = null)
+    ILoadPricer? pricer = null)
   {
     var prices = new float[slots.Count];
-    for (int i = 0; i < slots.Count; i += probeSlots)
+    for (int i = 0; i < slots.Count; i += ProbeSlots)
     {
-      int last = Math.Min(i + probeSlots, slots.Count) - 1;
+      int last = Math.Min(i + ProbeSlots, slots.Count) - 1;
       var start = slots[i] < now ? now : slots[i];
       var end = slots[last].AddMinutes(SlotMinutes);
       double kwh = Energy.Wh(powerW, end - start) / 1000;

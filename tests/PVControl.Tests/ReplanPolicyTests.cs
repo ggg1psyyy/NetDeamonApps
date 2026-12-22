@@ -1,3 +1,5 @@
+using NetDeamon.apps;
+using NetDeamon.apps.PVControl;
 using NetDeamon.apps.PVControl.Managers;
 using NetDeamon.apps.PVControl.Simulator;
 using System;
@@ -41,6 +43,18 @@ public class ReplanPolicyTests
   [InlineData(14, 60, 20, true, "new quarter-hour")] // 18:01 → 18:15
   public void Triggers_Replan(int addMinutes, int soc, float level, bool drawing, string expected) =>
     Assert.Equal(expected, ReplanPolicy.Reason(Plan, new ReplanSnapshot(T0.AddMinutes(addMinutes), soc, level, drawing), 60, null));
+
+  [Fact]
+  public void SettingsReadBackFromHaACycleLater_Replan()
+  {
+    // A command (the EV's mode, target, ready-by) is echoed to HA and read from there: the cycle it triggers can still
+    // read the old one, with the replan request used up — the old plan then stood until the next quarter (2026-12-22).
+    var priority = new LoadSettings(LoadSchedulingMode.Priority, 80, null);
+    var planned = Plan with { Settings = priority };
+    Assert.Null(ReplanPolicy.Reason(planned, planned with { Time = T0.AddSeconds(15) }, 60, null));
+    foreach (var changed in new[] { priority with { Mode = LoadSchedulingMode.Off }, priority with { TargetLevel = 60 }, priority with { ReadyBy = new TimeOnly(6, 30) } })
+      Assert.Equal("settings changed", ReplanPolicy.Reason(planned, planned with { Time = T0.AddSeconds(15), Settings = changed }, 60, null));
+  }
 
   [Fact]
   public void LatchEnded_Replans() =>

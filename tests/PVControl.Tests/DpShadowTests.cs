@@ -160,10 +160,11 @@ public class DpShadowTests : TestBase, IDisposable
     var first = await shadow.RunAsync(sim, Day.AddHours(22).AddMinutes(1));
     Assert.NotNull(first);
     // the plan and its report published as one reference (the cycle reads both from one run)
-    Assert.Same(first, shadow.Latest!.Report);
-    Assert.Same(shadow.LastPlan, shadow.Latest.Plan);
+    Assert.Same(first, shadow.Latest);
+    Assert.Same(shadow.LastPlan, first.Plan);
     Assert.False(shadow.Due(Day.AddHours(22).AddMinutes(4)));
     Assert.True(shadow.Due(Day.AddHours(22).AddMinutes(6)));
+    Assert.True(shadow.Due(Day.AddHours(21).AddMinutes(1)));   // October: the clock went back an hour
     await shadow.RunAsync(sim, Day.AddHours(22).AddMinutes(7));    // same quarter: no second row
     await shadow.RunAsync(sim, Day.AddHours(22).AddMinutes(16));   // next quarter
     await using var con = new SqliteConnection($"Data Source={_db};Pooling=False");
