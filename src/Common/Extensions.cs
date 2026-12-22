@@ -75,6 +75,29 @@ namespace NetDeamon.apps
     /// <returns>(true, entries in time order), or (false, empty) on error or no data.</returns>
     public static async Task<Tuple<bool, List<SensorData>>> GetEntityHistoryAsync(this IHomeAssistantApiManager apiManager, Entity entity, DateTime startDateTime, CancellationToken cancellationToken, bool getMinimal = false, bool getAttributes = false, DateTime? endDateTime = null)
     {
+      try
+      {
+        var history = await apiManager.ReadEntityHistoryAsync(entity, startDateTime, cancellationToken, getMinimal, getAttributes, endDateTime);
+        return new Tuple<bool, List<SensorData>>(history.Count > 0, history);
+      }
+      catch (Exception ex) when (ex is not ArgumentNullException)
+      {
+        return new Tuple<bool, List<SensorData>>(false, []);
+      }
+    }
+
+    /// <summary><see cref="GetEntityHistoryAsync"/> for a caller that must tell a failed request from a period without data:
+    /// a failure throws.</summary>
+    /// <param name="apiManager">HA API.</param>
+    /// <param name="entity">Entity to read.</param>
+    /// <param name="startDateTime">Start of the period.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <param name="getMinimal">Minimal response: only state and last_changed after the first entry.</param>
+    /// <param name="getAttributes">Include the attributes.</param>
+    /// <param name="endDateTime">End of the period; null = now.</param>
+    /// <returns>The entries in time order; empty without data.</returns>
+    public static async Task<List<SensorData>> ReadEntityHistoryAsync(this IHomeAssistantApiManager apiManager, Entity entity, DateTime startDateTime, CancellationToken cancellationToken, bool getMinimal = false, bool getAttributes = false, DateTime? endDateTime = null)
+    {
       ArgumentNullException.ThrowIfNull(entity);
 
       string apiPath = string.Format("history/period/{1}?filter_entity_id={0}{2}{3}{4}",
@@ -84,19 +107,8 @@ namespace NetDeamon.apps
         getMinimal ? "&minimal_response" : "",
         endDateTime != null ? "&end_time=" + HttpUtility.UrlEncode(endDateTime?.ToISO8601()) : ""
         );
-      try
-      {
-        var result = await apiManager.GetApiCallAsync<JsonElement>(apiPath, cancellationToken);
-        var list = result.Deserialize<List<List<SensorData>>>();
-        if (list is not null && list.Count > 0)
-          return new Tuple<bool, List<SensorData>>(true, list.First());
-        else
-          return new Tuple<bool, List<SensorData>>(false, []);
-      }
-      catch
-      {
-        return new Tuple<bool, List<SensorData>>(false, []);
-      }
+      var result = await apiManager.GetApiCallAsync<JsonElement>(apiPath, cancellationToken);
+      return result.Deserialize<List<List<SensorData>>>() is { Count: > 0 } list ? list.First() : [];
     }
     /// <summary>Formats a time as local ISO 8601 with the offset valid at that instant (yyyy-MM-ddTHH:mm:ss±zz:zz).</summary>
     /// <param name="date">Time to format; UTC, or local (also the repeated hour when read from HA/DB; a naive time there counts as winter time).</param>

@@ -125,6 +125,42 @@ public class ParseExtensionsTests
     Assert.Equal(ok, entity.TryGetStateValue(out float _, numericalGetBaseValue: false));
   }
 
+  /// <summary>HA's history: a failed request throws in ReadEntityHistoryAsync (the DataLogger must not take it for "no
+  /// data", review 2026-12-22), and is "no data" in GetEntityHistoryAsync, as an answer without entries is in both.</summary>
+  [Theory]
+  [InlineData("throws", null)]      // a timeout, a status code other than 2xx
+  [InlineData("nothing", null)]     // no JSON at all
+  [InlineData("[]", 0)]             // an entity without history
+  [InlineData("[[]]", 0)]
+  [InlineData("""[[{"entity_id":"sensor.x","state":"5","last_changed":"2026-12-22T10:00:00+00:00"}]]""", 1)]
+  public async Task EntityHistory_AFailedRequestIsNotNoData(string answer, int? entries)
+  {
+    var api = new HistoryApi(answer);
+    var entity = new Entity(new OneState("5"), "sensor.x");
+    var start = new DateTime(2026, 12, 22, 10, 0, 0, DateTimeKind.Utc);
+
+    var (ok, history) = await api.GetEntityHistoryAsync(entity, start, CancellationToken.None);
+    Assert.Equal(entries > 0, ok);
+    Assert.Equal(entries ?? 0, history.Count);
+
+    if (entries is { } n)
+      Assert.Equal(n, (await api.ReadEntityHistoryAsync(entity, start, CancellationToken.None)).Count);
+    else
+      await Assert.ThrowsAnyAsync<Exception>(() => api.ReadEntityHistoryAsync(entity, start, CancellationToken.None));
+  }
+
+  /// <summary>HA's REST API with one answer: a JSON text, "throws" or "nothing" (the client's default value).</summary>
+  sealed class HistoryApi(string answer) : NetDaemon.Client.IHomeAssistantApiManager
+  {
+    public Task<T?> GetApiCallAsync<T>(string apiPath, CancellationToken cancelToken) => answer switch
+    {
+      "throws" => throw new HttpRequestException("timeout"),
+      "nothing" => Task.FromResult(default(T)),
+      _ => Task.FromResult((T?)(object)System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(answer)),
+    };
+    public Task<T?> PostApiCallAsync<T>(string apiPath, CancellationToken cancelToken, object? data = null) => throw new NotSupportedException();
+  }
+
   /// <summary>An HA context with one state for every entity (an Entity reads its state through it).</summary>
   sealed class OneState(string state) : IHaContext
   {

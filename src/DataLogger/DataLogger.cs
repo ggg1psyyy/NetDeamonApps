@@ -124,7 +124,7 @@ namespace PVControl
 //#if DEBUG
 //  [Focus]
 //#endif
-  /// <summary>Logs hourly and daily energy, temperatures and heat pump operation from the HA history into SQLite (training data for the load models).</summary>
+  /// <summary>Logs hourly energy, temperatures and heat pump operation from the HA history into SQLite (training data for the load models).</summary>
   public partial class DataLogger : IAsyncInitializable
   {
     private readonly IHomeAssistantApiManager _apiManager;
@@ -168,12 +168,9 @@ namespace PVControl
       await InitializeDB();
       LogUnavailableSensors();
 #if DEBUG
-      //await PopulateDB();
-      //await PopulateDB(true);
       await ScheduleRun();
 #endif
       _scheduler.ScheduleCron("*/15 * * * *", async () => await ScheduleRun());
-      //_scheduler.ScheduleCron("59 23 * * *", async () => await PopulateDB(true));
     }
     /// <summary>
     /// Logs a warning for every configured sensor that's unavailable/unknown/missing at startup.
@@ -235,8 +232,10 @@ namespace PVControl
           _logger.LogWarning("DataLogger: {name} ({entityId}) is not available at startup", name, entity.EntityId);
       }
     }
-    /// <summary>Runs <see cref="ScheduleRunCore"/> (every 15 min, catching up after restarts); a run still going skips this one.</summary>
-    private async Task ScheduleRun()
+    /// <summary>Runs <see cref="ScheduleRunCore"/> (every 15 min, catching up after restarts); a run still going skips this one.
+    /// Never throws: the scheduler takes only an Action (async void) — an exception from here ended the whole host, PVControl
+    /// with it. A run that failed (the DB locked, a history request) wrote no row for its period: the next one catches up.</summary>
+    public async Task ScheduleRun()
     {
       if (!await _runLock.WaitAsync(0))
       {
@@ -244,20 +243,20 @@ namespace PVControl
         return;
       }
       try { await ScheduleRunCore(); }
+      catch (OperationCanceledException) when (_cancelToken.IsCancellationRequested) { }   // the app is stopping
+      catch (Exception ex)
+      {
+        _logger.LogError(ex, "DataLogger: run failed, its hour isn't written — the next run catches up");
+      }
       finally { _runLock.Release(); }
     }
 
-    /// <summary>Writes every hourly and daily row that is due (backfills an empty table first).</summary>
+    /// <summary>Writes every hourly row that is due (backfills an empty table first).</summary>
     private async Task ScheduleRunCore()
     {
       _logger.LogTrace("Entered ScheduleRun");
-      DateTime nowUtc = DateTime.UtcNow;
-      foreach (bool daily in new[] { false, true })
-      {
-        string table = daily ? "daily" : "hourly";
-        foreach (var (start, end) in DuePeriods(await GetLastLogTimeStamp(table), nowUtc, daily, TimeZoneInfo.Local))
-          await PopulateDB(start, end, daily);
-      }
+      foreach (var (start, end) in DuePeriods(await GetLastLogTimeStamp(), DateTime.UtcNow, TimeZoneInfo.Local))
+        await PopulateDB(start, end);
       _logger.LogTrace("Finished ScheduleRun");
     }
 
@@ -266,21 +265,17 @@ namespace PVControl
 
     // Periods are UTC instants: local clock arithmetic skips or doubles the repeated hour when
     // summer time ends (2026-10-25: 02:00–02:59 summer time was never logged).
-    /// <summary>The periods to write: every hour/local day after the last row that has ended by now.</summary>
+    /// <summary>The periods to write: every hour after the last row that has ended by now.</summary>
     /// <param name="lastEndUtc">End of the table's last row; null = empty table, backfilled from <see cref="BackfillDays"/> local days ago.</param>
     /// <param name="nowUtc">Current time; periods ending before it are due.</param>
-    /// <param name="daily">True = local days (23/25 h at the clock change), false = hours.</param>
-    /// <param name="tz">Time zone of the local days.</param>
+    /// <param name="tz">Time zone of the local days (the backfill starts at a local midnight).</param>
     /// <returns>(start, end) in UTC; end = the period's last second, the row's timestamp.</returns>
-    public static IEnumerable<(DateTime Start, DateTime End)> DuePeriods(DateTime? lastEndUtc, DateTime nowUtc, bool daily, TimeZoneInfo tz)
+    public static IEnumerable<(DateTime Start, DateTime End)> DuePeriods(DateTime? lastEndUtc, DateTime nowUtc, TimeZoneInfo tz)
     {
-      DateTime PeriodEnd(DateTime t) => daily ? DayStart(DayStart(t, tz).AddHours(30), tz).AddSeconds(-1) : HourStart(t).AddHours(1).AddSeconds(-1);
-      DateTime PeriodStart(DateTime end) => daily ? DayStart(end, tz) : HourStart(end);
-      var end = lastEndUtc is { } last
-        ? PeriodEnd(last.AddSeconds(1))
-        : PeriodEnd(DayStart(nowUtc.AddDays(daily ? 1 - BackfillDays : -BackfillDays), tz));
-      for (; end < nowUtc; end = PeriodEnd(end.AddSeconds(1)))
-        yield return (PeriodStart(end), end);
+      static DateTime HourEnd(DateTime t) => HourStart(t).AddHours(1).AddSeconds(-1);
+      var end = HourEnd(lastEndUtc is { } last ? last.AddSeconds(1) : DayStart(nowUtc.AddDays(-BackfillDays), tz));
+      for (; end < nowUtc; end = HourEnd(end.AddSeconds(1)))
+        yield return (HourStart(end), end);
     }
 
     /// <summary>Start of the UTC hour an instant lies in (= a local hour; whole-hour offsets).</summary>
@@ -294,10 +289,9 @@ namespace PVControl
     private static DateTime DayStart(DateTime utc, TimeZoneInfo tz) =>
       TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeFromUtc(utc, tz).Date, DateTimeKind.Unspecified), tz);
 
-    /// <summary>Timestamp of a table's last row.</summary>
-    /// <param name="tableName">"hourly" or "daily".</param>
+    /// <summary>Timestamp of the last row.</summary>
     /// <returns>UTC; null for an empty table.</returns>
-    private async Task<DateTime?> GetLastLogTimeStamp(string tableName)
+    private async Task<DateTime?> GetLastLogTimeStamp()
     {
       DateTime? timeStamp = null;
 
@@ -305,10 +299,7 @@ namespace PVControl
       {
         await con.OpenAsync();
         var queryCommand = con.CreateCommand();
-        queryCommand.CommandText = String.Format(
-          @"SELECT timestamp FROM {0} ORDER BY rowid DESC LIMIT 1",
-          tableName
-        );
+        queryCommand.CommandText = "SELECT timestamp FROM hourly ORDER BY rowid DESC LIMIT 1";
         using (var queryResult = await queryCommand.ExecuteReaderAsync())
         {
           if (queryResult.Read())
@@ -360,14 +351,14 @@ namespace PVControl
         .Where(x => x.Minutes > 0)
         .OrderByDescending(x => x.Minutes).Select(x => x.State).FirstOrDefault();
 
-    /// <summary>Reads the period's values from the HA history and writes one hourly or daily row.</summary>
+    /// <summary>Reads the period's values from the HA history and writes the hourly row. A failed history request throws: no row, the next run
+    /// tries the hour again (it wrote the row with the columns empty for good — review 2026-12-22).</summary>
     /// <param name="historyStart">Period start (UTC).</param>
     /// <param name="historyEnd">Period end (UTC, its last second); the row's timestamp, written as local time with offset.</param>
-    /// <param name="daily">True = daily row, false = hourly.</param>
-    private async Task PopulateDB(DateTime historyStart, DateTime historyEnd, bool daily)
+    private async Task PopulateDB(DateTime historyStart, DateTime historyEnd)
     {
 
-      _logger.LogInformation("Calculating and storing {daily} values from {start} to {end}", daily ? "daily" : "hourly", historyStart.ToISO8601(), historyEnd.ToISO8601());
+      _logger.LogInformation("Calculating and storing hourly values from {start} to {end}", historyStart.ToISO8601(), historyEnd.ToISO8601());
 
       using (SqliteConnection con = new(_connectionString))
       {
@@ -380,8 +371,8 @@ namespace PVControl
         AddFloatTask(averageTasks, _config.CloudCoverEntity, FloatTask.average, historyStart, historyEnd, GetFloatStateHistory);
         AddFloatTask(averageTasks, _config.HumidityEntity, FloatTask.average, historyStart, historyEnd, GetFloatStateHistory);
         AddFloatTask(averageTasks, _config.BatterySoCEntity, FloatTask.average, historyStart, historyEnd, GetFloatStateHistory);
-        // Price entities may update every 15 min while this window can span an hour (or a full
-        // day) — average rather than "last", so a logged row always represents the true mean
+        // Price entities may update every 15 min while this window spans an hour
+        // — average rather than "last", so a logged row always represents the true mean
         // price over its window regardless of the source sensor's native update granularity.
         AddFloatTask(averageTasks, _config.PriceEnergyExportEntity, FloatTask.average, historyStart, historyEnd, GetFloatStateHistory);
         AddFloatTask(averageTasks, _config.PriceEnergyImportEntity, FloatTask.average, historyStart, historyEnd, GetFloatStateHistory);
@@ -406,7 +397,7 @@ namespace PVControl
         var operation = GetOperationValuesAsync(historyStart, historyEnd);
         var maxQuarter = GetMaxQuarterImportAsync(historyStart, historyEnd);
         var control = GetControlValuesAsync(historyStart, historyEnd);
-        await Task.WhenAll(averageTasks);
+        await Task.WhenAll([.. averageTasks, operation, maxQuarter, control]);
         var op = await operation;
         var ctl = await control;
         float? tempOutside = GetFloatTaskResult(averageTasks, _config.TemperatureOutsideEntity);
@@ -459,7 +450,7 @@ namespace PVControl
           ("priceimportpaid", priceImportPaid), ("importcost", importCost), ("exportearnings", exportEarnings),
         ];
         var insertCommand = con.CreateCommand();
-        insertCommand.CommandText = $"INSERT OR IGNORE INTO {(daily ? "daily" : "hourly")} ({string.Join(", ", values.Select(v => v.Column))}) " +
+        insertCommand.CommandText = $"INSERT OR IGNORE INTO hourly ({string.Join(", ", values.Select(v => v.Column))}) " +
                                     $"VALUES ({string.Join(", ", values.Select(v => "$" + v.Column))});";
         foreach (var (column, value) in values)
           insertCommand.Parameters.AddWithValue("$" + column, value ?? DBNull.Value);
@@ -561,20 +552,12 @@ namespace PVControl
     /// <param name="from">Period start (UTC).</param>
     /// <param name="to">Period end (UTC).</param>
     /// <param name="attributes">With attributes.</param>
-    /// <returns>The history; null if not configured or failed.</returns>
+    /// <returns>The history; null if not configured or without data. A failed request throws (<see cref="PopulateDB"/>).</returns>
     private async Task<List<SensorData>?> GetStateHistoryAsync(Entity? entity, DateTime from, DateTime to, bool attributes = false)
     {
       if (entity is null) return null;
-      try
-      {
-        var history = await _apiManager.GetEntityHistoryAsync(entity, from, _cancelToken, getAttributes: attributes, endDateTime: to);
-        return history.Item1 ? history.Item2 : null;
-      }
-      catch (Exception ex)
-      {
-        _logger.LogError("Error getting history ({entity}) \n {message}", entity.EntityId, ex.Message);
-        return null;
-      }
+      var history = await _apiManager.ReadEntityHistoryAsync(entity, from, _cancelToken, getAttributes: attributes, endDateTime: to);
+      return history.Count > 0 ? history : null;
     }
 
     // LastChanged arrives as local time; compared with the UTC period only as UTC (DateTime
@@ -625,22 +608,10 @@ namespace PVControl
     /// <summary>Result of an entity's history query.</summary>
     /// <param name="averageTasks">Finished queries.</param>
     /// <param name="entity">Entity; null = none.</param>
-    /// <returns>The value; null if missing or failed.</returns>
-    private float? GetFloatTaskResult(List<Task<Tuple<string, float?>>> averageTasks, Entity? entity)
+    /// <returns>The value; null if missing.</returns>
+    private static float? GetFloatTaskResult(List<Task<Tuple<string, float?>>> averageTasks, Entity? entity)
     {
-      if (entity is not null)
-      {
-        try
-        {
-          return (float?)averageTasks.Where(t => t.Result.Item1 == entity.EntityId).FirstOrDefault()?.Result.Item2;
-        }
-        catch(Exception ex) 
-        {
-          _logger.LogError("Error getting historyvalues ({entityID}) \n {message}", entity.EntityId, ex.Message);
-          return null;
-        }
-      }
-      return null;
+      return entity is null ? null : averageTasks.FirstOrDefault(t => t.Result.Item1 == entity.EntityId)?.Result.Item2;
     }
     /// <summary>Aggregation of a period's numeric readings (<see cref="PeriodValue"/>).</summary>
     public enum FloatTask
@@ -680,14 +651,15 @@ namespace PVControl
     /// <param name="op">Aggregation.</param>
     /// <param name="historyStart">Period start.</param>
     /// <param name="historyEnd">Period end.</param>
-    /// <returns>(entity id, value); value null without readings or on error.</returns>
+    /// <returns>(entity id, value); value null without readings.</returns>
     private async Task<Tuple<string, float?>> GetFloatStateHistory(Entity entity, FloatTask op, DateTime historyStart, DateTime historyEnd)
     {
       var history = await GetStateHistoryAsync(entity, historyStart, historyEnd);
       return new Tuple<string, float?>(entity.EntityId,
         history is null ? null : PeriodValue(history.Select(s => (Utc(s), HaState.Number(s.State))).ToList(), op, historyStart, historyEnd));
     }
-    /// <summary>Creates the tables or migrates them to the current schema version.</summary>
+    /// <summary>Creates the table or migrates it to the current schema version. (A `daily` table was written until 2026-12-22 —
+    /// nobody read it, and its counters lost energy after a day under 0.5 kWh; an existing DB keeps the old rows.)</summary>
     private async Task InitializeDB()
     {
       using SqliteConnection con = new(_connectionString);
@@ -700,8 +672,6 @@ namespace PVControl
           @"
           CREATE TABLE IF NOT EXISTS hourly
           (timestamp TEXT, temperatureoutside REAL, atmopressure REAL, temperatureinside REAL, temperaturewarmwater REAL, cloudcover INTEGER, humidity INTEGER, pvyield INTEGER, importenergy INTEGER, exportenergy INTEGER, houseenergy INTEGER, batterycharge INTEGER, batterydischarge INTEGER, batterysoc INTEGER, carcharge INTEGER, cardischarge INTEGER, heatpumpenergy INTEGER, warmwaterenergy INTEGER, priceenergyimport REAL, priceenergyexport REAL, carsoc INTEGER);
-          CREATE TABLE IF NOT EXISTS daily
-          (timestamp TEXT, temperatureoutside REAL, atmopressure REAL, temperatureinside REAL, temperaturewarmwater REAL, cloudcover INTEGER, humidity INTEGER, pvyield INTEGER, importenergy INTEGER, exportenergy INTEGER, houseenergy INTEGER, batterycharge INTEGER, batterydischarge INTEGER, batterysoc INTEGER, carcharge INTEGER, cardischarge INTEGER, heatpumpenergy INTEGER, warmwaterenergy INTEGER, priceenergyimport REAL, priceenergyexport REAL, carsoc INTEGER);
         ";
         _ = await createTableCommand.ExecuteNonQueryAsync();
         await SqliteSchema.SetVersionAsync(con, 4);
@@ -709,7 +679,7 @@ namespace PVControl
       }
       if (actualDBVersion < 5)
       {
-        // v5: one row per timestamp. Overlapping runs had inserted ~480 hourly and 20 daily
+        // v5: one row per timestamp. Overlapping runs had inserted ~480 hourly
         // duplicates (counted twice by the load forecast). Keep the first row of each.
         var migrate = con.CreateCommand();
         migrate.CommandText = DedupeAndIndexSql;
@@ -721,19 +691,16 @@ namespace PVControl
       // must not fail with "duplicate column" on the next start and stop all logging.
       foreach (var (version, columns, what) in ColumnMigrations.Where(m => actualDBVersion < m.Version))
       {
-        foreach (var table in new[] { "hourly", "daily" })
-        {
-          string sql = AddColumnsSql(table, columns, await SqliteSchema.ColumnsAsync(con, table));
-          if (sql.Length > 0)
-            await SqliteSchema.ExecuteAsync(con, sql);
-        }
+        string sql = AddColumnsSql("hourly", columns, await SqliteSchema.ColumnsAsync(con, "hourly"));
+        if (sql.Length > 0)
+          await SqliteSchema.ExecuteAsync(con, sql);
         _logger.LogInformation("DataLogger DB migrated to v{Version}: {What} added", version, what);
         await SqliteSchema.SetVersionAsync(con, version);
       }
       await con.CloseAsync();
     }
 
-    /// <summary>v6: heat pump operation and the house's state per hour/day — mode, minutes of
+    /// <summary>v6: heat pump operation and the house's state per hour — mode, minutes of
     /// heating/compressor/eco, the heat pump's current target temperature (lowered in eco mode),
     /// flow and return temperature, wind, minutes at home, rooms with an open valve (mean count),
     /// mean room setpoint.</summary>
@@ -747,7 +714,7 @@ namespace PVControl
     public static readonly string[] HeatColumns =
       ["heatenergyheating INTEGER", "heatenergywarmwater INTEGER", "heatpumpelecheating INTEGER", "heatpumpelecwarmwater INTEGER"];
 
-    /// <summary>v8: highest 15-min grid import of the hour/day, kW (the network power price counts the month's highest).</summary>
+    /// <summary>v8: highest 15-min grid import of the hour, kW (the network power price counts the month's highest).</summary>
     public static readonly string[] ImportPeakColumns = ["maxquarterimport REAL"];
 
     /// <summary>v9: PVControl's prevailing mode, its mode changes, minutes in feed-in priority / grid
@@ -762,7 +729,7 @@ namespace PVControl
     /// and export earnings (€, counter increases) — next to <c>priceenergyimport</c>, the market price netto.</summary>
     public static readonly string[] PaidColumns = ["priceimportpaid REAL", "importcost REAL", "exportearnings REAL"];
 
-    /// <summary>The migrations that add columns to both tables, in version order (one loop: review 2026-12-18, five copies).</summary>
+    /// <summary>The migrations that add columns, in version order (one loop: review 2026-12-18, five copies).</summary>
     public static readonly (int Version, string[] Columns, string What)[] ColumnMigrations =
     [
       (6, OperationColumns, "heat pump operation and house state columns"),
@@ -781,11 +748,9 @@ namespace PVControl
       string.Concat(columns.Where(c => !existing.Contains(c.Split(' ')[0]))
         .Select(c => $"ALTER TABLE {table} ADD COLUMN {c};\n"));
 
-    /// <summary>Removes duplicate timestamps (keeping the first row) and adds unique indexes.</summary>
+    /// <summary>Removes duplicate timestamps (keeping the first row) and adds the unique index.</summary>
     public const string DedupeAndIndexSql = @"
       DELETE FROM hourly WHERE rowid NOT IN (SELECT MIN(rowid) FROM hourly GROUP BY timestamp);
-      DELETE FROM daily  WHERE rowid NOT IN (SELECT MIN(rowid) FROM daily  GROUP BY timestamp);
-      CREATE UNIQUE INDEX IF NOT EXISTS ux_hourly_timestamp ON hourly(timestamp);
-      CREATE UNIQUE INDEX IF NOT EXISTS ux_daily_timestamp  ON daily(timestamp);";
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_hourly_timestamp ON hourly(timestamp);";
   }
 }

@@ -15,7 +15,7 @@ of app plugins, one plugin per app — each its own project, buildable and testa
 | [`src/Common`](src/Common/README.md) | Shared code: calculations, HA helpers, SQLite schema helper, app files and version |
 | [`src/Planning`](src/Planning/README.md) | The battery planner shared by the plugins: simulator, DP planner, price list (pure, no HA) |
 | [`src/PVControl`](src/PVControl/README.md) | Solar/battery optimisation with dynamic EPEX Spot prices, load and PV forecasts, extra loads (EV) and warm water |
-| [`src/DataLogger`](src/DataLogger/README.md) | Logs energy sensor history hourly/daily to SQLite (PVControl's load forecast reads it) |
+| [`src/DataLogger`](src/DataLogger/README.md) | Logs energy sensor history hourly to SQLite (PVControl's load forecast reads it) |
 | [`src/HeatingTest`](src/HeatingTest/README.md) | Automated step test of the heat pump's heating curve, with its own SQLite log |
 | [`src/MidiControl`](src/MidiControl/README.md) | BCF2000 MIDI controller integration (side project) |
 | [`src/TariffAdvisor`](src/TariffAdvisor/README.md) | Which import tariff (Market/Fixed) is cheaper for the coming day, planned with the shared DP on PVControl's latest snapshot |

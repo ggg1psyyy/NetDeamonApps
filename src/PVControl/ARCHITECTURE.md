@@ -950,8 +950,8 @@ weighting and hour-of-day profile of both load forecasts and the backtest (`Mean
 afternoon counted as today), least squares of the heat demand and tank models (`Regression`),
 the excluded load columns, the night window, the price-publication and night-score day lists
 (`DayLog`), ISO timestamps (five parsers, three formats), the SQLite schema version/columns of
-DataLogger and HeatingTest (`SqliteSchema`), DataLogger's hourly/daily catch-up loops, the next
-time of day (`TimeRange.NextOccurrence`, ready-by and heating test) and rounding up to a quarter.
+DataLogger and HeatingTest (`SqliteSchema`), the next time of day (`TimeRange.NextOccurrence`, ready-by
+and heating test) and rounding up to a quarter.
 `tools/LoadBacktest` links `Calculations.cs`, so its "App" variant computes exactly what the app does.
 
 **A running NeedToCharge charge never stops where starting one would begin it** (`EnergySimulator.Simulate`).
@@ -2194,3 +2194,18 @@ a substitute for their mode forgot.
   session up to 1¾ h before a start's end (Optimal at 65 %: 18:00 vs 19:45) — running was stricter than starting, a
   start/stop cycle on a marginal day. Live in winter: the EV's PriorityPlus session, while running, is
   judged and priced on the calm forecast (a session from the grid keeps its supply, `keepFromGrid`).
+
+## Review 2026-12-22: the edges — queued runs, failed requests, unavailable sensors
+
+A review of the whole code after the DP had steered for seven weeks. What follows is why each of its fixes is the way it is
+(the reconciler's queued runs: "The inverter runs PVControl's modes in RAM"; the end of the published prices: "Price pipeline").
+
+- **A DataLogger run that fails writes nothing and is repeated.** `ScheduleCron` takes only an `Action`, so the run is
+  `async void`: any exception (the DB locked, a full disk) ended the whole host, PVControl with it. And a failed history
+  request counted as "no data": the hour's row was written with those columns empty and never filled, since the next run
+  starts after the last row. Now `ReadEntityHistoryAsync` throws on a failed request, `ScheduleRun` logs it, and the hour
+  stays due. Accepted: a request that failed every time would hold up the hours after it too — one missing hour in the
+  middle can't be told from a finished one later, and `sensor.pv_control_health` is degraded once the last row is older
+  than 2 h.
+- **The DataLogger's `daily` table is gone** (the user doesn't use it, nothing read it): it was a second set of
+  period rules to keep right, and its counters lost energy after a day under 0.5 kWh. Existing DBs keep the old rows.

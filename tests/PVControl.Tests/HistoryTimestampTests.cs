@@ -104,9 +104,7 @@ public class HistoryTimestampTests
     var c = con.CreateCommand();
     c.CommandText = @"
       CREATE TABLE hourly (timestamp TEXT, houseenergy INTEGER);
-      CREATE TABLE daily  (timestamp TEXT, houseenergy INTEGER);
-      INSERT INTO hourly VALUES ('2025-01-16T08:59:59+01:00', 1085), ('2025-01-16T08:59:59+01:00', 9999), ('2025-01-16T09:59:59+01:00', 900);
-      INSERT INTO daily  VALUES ('2025-01-16T23:59:59+01:00', 20000), ('2025-01-16T23:59:59+01:00', 20000);";
+      INSERT INTO hourly VALUES ('2025-01-16T08:59:59+01:00', 1085), ('2025-01-16T08:59:59+01:00', 9999), ('2025-01-16T09:59:59+01:00', 900);";
     c.ExecuteNonQuery();
 
     c.CommandText = DataLogger.DedupeAndIndexSql;
@@ -114,8 +112,6 @@ public class HistoryTimestampTests
 
     c.CommandText = "SELECT group_concat(houseenergy) FROM (SELECT houseenergy FROM hourly ORDER BY timestamp)";
     Assert.Equal("1085,900", c.ExecuteScalar());
-    c.CommandText = "SELECT count(*) FROM daily";
-    Assert.Equal(1L, c.ExecuteScalar());
     c.CommandText = "INSERT OR IGNORE INTO hourly VALUES ('2025-01-16T08:59:59+01:00', 1)";
     Assert.Equal(0, c.ExecuteNonQuery());
   }
