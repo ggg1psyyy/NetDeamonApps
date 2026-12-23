@@ -1,9 +1,9 @@
 alias: PV Control - Health
 description: |-
-  Notifies when sensor.pv_control_health changes (ok / degraded / error), when PVControl stopped running (last_cycle older than 2 min) and when it runs again (ntfy, notify.ha_warnings).
+  Notifies when sensor.pv_control_health changes (ok / notice / degraded / error; not between ok and notice), when PVControl stopped running (last_cycle older than 2 min) and when it runs again (ntfy, notify.ha_warnings).
 
   - PVControl publishes the summary before the level (two MQTT messages); the 2-s wait only makes sure both are in.
-  - Every level change notifies: no `for:` on the trigger (a hiccup shorter than it sent only the "ok" back, without the problem before).
+  - notice = everything runs as well as normal, a configured fallback took over (e.g. one of two price sources without data): shown by the sensor, no message. Every other level change notifies: no `for:` on the trigger (a hiccup shorter than it sent only the "ok" back, without the problem before).
   - The message reads the sensor, not trigger.to_state: a manual run has no trigger data (then it sends the current status).
 mode: queued
 triggers:
@@ -27,7 +27,10 @@ triggers:
       {% set lc = state_attr('sensor.pv_control_health', 'last_cycle') %}
       {{ lc is not none and now() - as_datetime(lc) < timedelta(minutes=1) }}
     id: RUNNING
-conditions: []
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.id | default('') != 'LEVEL' or not (trigger.from_state.state | default('') in ['ok', 'notice'] and trigger.to_state.state in ['ok', 'notice']) }}
 actions:
   - delay:
       seconds: 2

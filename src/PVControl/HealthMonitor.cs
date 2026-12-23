@@ -4,8 +4,17 @@ using System.Linq;
 
 namespace NetDeamon.apps.PVControl;
 
-/// <summary>Health level of sensor.pv_control_health.</summary>
-public enum HealthLevel { ok, degraded, error }
+/// <summary>Health level of sensor.pv_control_health, from best to worst (the overall level is the highest).</summary>
+public enum HealthLevel
+{
+  ok,
+  /// <summary>Everything runs as well as normal: a configured fallback took over (nothing to do; no notification, HA/Health.yaml).</summary>
+  notice,
+  /// <summary>It runs, but worse than normal: old or estimated data, something paused, a limit passed.</summary>
+  degraded,
+  /// <summary>A part of its job can't be done.</summary>
+  error,
+}
 
 /// <summary>A problem a check found in this cycle.</summary>
 /// <param name="Key">Identifies the issue across cycles.</param>

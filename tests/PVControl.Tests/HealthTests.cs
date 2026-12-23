@@ -71,6 +71,24 @@ public class HealthTests
   }
 
   [Fact]
+  public void Notice_BetweenOkAndDegraded_TheWorstCounts()
+  {
+    // Live 2026-12-23: one of two price sources without data (its API down) read "degraded" although nothing was worse.
+    HealthIssue fallback = new("price_source", HealthLevel.notice, "Price source a has no data, using b");
+    Assert.Equal(["ok", "notice", "degraded", "error"], System.Enum.GetNames<HealthLevel>());   // the order is the rank
+    var m = Monitor();
+    m.Evaluate(T0, [fallback]);
+    Assert.Equal(HealthLevel.notice, m.Evaluate(T0.AddSeconds(30), [fallback, SocHeld]).Level);
+    var s = m.Evaluate(T0.AddSeconds(60), [fallback, SocHeld]);
+    Assert.Equal(HealthLevel.degraded, s.Level);
+    Assert.Equal(["soc", "price_source"], s.Issues.Select(i => i.Key));
+    // Published as degraded by the version before: this one's level from its first cycle on.
+    var restarted = Monitor();
+    restarted.Restore(T0, [new("price_source", HealthLevel.degraded, "Price source a has no data, using b", T0.AddHours(-1))]);
+    Assert.Equal(HealthLevel.notice, restarted.Evaluate(T0.AddSeconds(15), [fallback]).Level);
+  }
+
+  [Fact]
   public void Counting_ClearsOnlyAfterOneMinuteGone()
   {
     var m = Monitor();
@@ -115,12 +133,12 @@ public class HealthTests
   const string Used = "sensor.epex_spot_data_market_price";
 
   [Fact]
-  public void Prices_Live20261021_SourceDisabled_Degraded()
+  public void Prices_Live20261021_SourceDisabled_AnotherWorks_Notice()
   {
     // _3 belonged to the disabled ENTSO-E entry: no data at all.
     var issue = HealthChecks.ImportPrices(T0, ["sensor.epex_spot_data_market_price_3"], Used, new DateTime(2026, 10, 22, 0, 0, 0)).Single();
     Assert.Equal("price_source", issue.Key);
-    Assert.Equal(HealthLevel.degraded, issue.Level);
+    Assert.Equal(HealthLevel.notice, issue.Level);
   }
 
   [Fact]

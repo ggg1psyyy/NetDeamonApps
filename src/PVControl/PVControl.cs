@@ -1463,14 +1463,14 @@ namespace NetDeamon.apps.PVControl
       }
     }
 
-    /// <summary>Publishes sensor.pv_control_health: ok/degraded/error, the issues and the last cycle time.</summary>
+    /// <summary>Publishes sensor.pv_control_health: the level (<see cref="HealthLevel"/>), the issues and the last cycle time.</summary>
     /// <param name="now">Current time.</param>
     private async Task PublishHealthAsync(DateTime now)
     {
       var status = _health.Evaluate(now, CollectHealthIssues(now));
       if (status.Level != _lastHealthLevel)
       {
-        PVCC_Logger.Log(status.Level == HealthLevel.ok ? LogLevel.Information : LogLevel.Warning,
+        PVCC_Logger.Log(status.Level <= HealthLevel.notice ? LogLevel.Information : LogLevel.Warning,
           "Health {Level}: {Issues}", status.Level, string.Join("; ", status.Issues.Select(i => i.Message)));
         _lastHealthLevel = status.Level;
       }

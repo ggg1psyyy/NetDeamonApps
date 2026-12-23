@@ -525,13 +525,15 @@ public class PvForecastTests : TestBase
   }
 
   [Fact]
-  public void Health_PvSteering_DegradedOnFallbackOrNone_NothingBeforeTheFirstRun()
+  public void Health_PvSteering_NoticeOnFallback_DegradedOnNone_NothingBeforeTheFirstRun()
   {
     var s = new SteeringForecast("OpenMeteo", null, DateTime.Now, new Dictionary<DateTime, int>(), true, "GeoSphere: last fetch 20.11 01:00");
     Assert.Empty(HealthChecks.PvSteering(true, false, null));
     Assert.Empty(HealthChecks.PvSteering(false, true, null));
     Assert.Equal(HealthLevel.degraded, Assert.Single(HealthChecks.PvSteering(true, true, null)).Level);
-    Assert.Contains("GeoSphere: last fetch", Assert.Single(HealthChecks.PvSteering(true, true, s)).Message);
+    var fallback = Assert.Single(HealthChecks.PvSteering(true, true, s));
+    Assert.Equal(HealthLevel.notice, fallback.Level);
+    Assert.Contains("GeoSphere: last fetch", fallback.Message);
     Assert.Empty(HealthChecks.PvSteering(true, true, s with { Fallback = false, Reason = null }));
   }
 

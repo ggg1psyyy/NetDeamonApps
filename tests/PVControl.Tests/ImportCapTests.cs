@@ -547,11 +547,11 @@ public class ImportCapTests
   // ── Health ───────────────────────────────────────────────────────────────────────────
 
   [Fact]
-  public void Health_FallbackCounterDegraded_NoneError_RecentOverCapDegraded()
+  public void Health_FallbackCounterNotice_NoneError_RecentOverCapDegraded()
   {
     string[] ids = ["sensor.wmbus", "sensor.solax"];
     Assert.Empty(HealthChecks.ImportCap(9800, 9900, 0, ids, null, T0));
-    Assert.Equal(HealthLevel.degraded, Assert.Single(HealthChecks.ImportCap(9800, 9900, 1, ids, null, T0)).Level);
+    Assert.Equal(HealthLevel.notice, Assert.Single(HealthChecks.ImportCap(9800, 9900, 1, ids, null, T0)).Level);
     Assert.Equal(HealthLevel.error, Assert.Single(HealthChecks.ImportCap(9800, 9900, -1, ids, null, T0)).Level);
     Assert.Single(HealthChecks.ImportCap(9800, 9900, 0, ids, new QuarterResult(T0, 10.1), T0.AddMinutes(30)));
     Assert.Empty(HealthChecks.ImportCap(9800, 9900, 0, ids, new QuarterResult(T0, 10.1), T0.AddHours(2)));
@@ -625,6 +625,16 @@ public class HaFilesTests
 
   /// <summary>One of PVControl's HA files (its text).</summary>
   private static string HaFile(string name) => System.IO.File.ReadAllText(System.IO.Path.Combine(ConfigKeys.Root(), "src", "PVControl", "HA", name));
+
+  [Fact]
+  public void Health_NoMessageBetweenOkAndNotice()
+  {
+    // The levels without a message are the ones below degraded (the template itself was rendered against the live HA).
+    var quiet = string.Join(", ", Enum.GetValues<HealthLevel>().Where(l => l < HealthLevel.degraded).Select(l => $"'{l}'"));
+    var health = HaFile("Health.yaml");
+    Assert.Contains($"trigger.id | default('') != 'LEVEL' or not (trigger.from_state.state | default('') in [{quiet}] and trigger.to_state.state in [{quiet}])", health);
+    Assert.Contains("id: LEVEL", health);
+  }
 
   [Fact]
   public void InverterSync_OneReapplyAtATime_AndInSyncClearsTheBlock()

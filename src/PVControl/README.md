@@ -69,7 +69,7 @@ negative hours instead of the PV being curtailed. Independent of opportunistic e
 | `sensor.pv_control_battery_status` | Battery status: `idle`, `charging`, `discharging`, `unknown` |
 | `sensor.pv_control_active_network_price_period` | Current network price override period name (SNAP Apr–Sep 10–16; WiNAP Oct–Mar 23–05 from October 2027), or "Standard". A period in `ImportPriceNetworkPeriods` applies between `StartMonth` of `StartYear` and `EndMonth` of `EndYear` (0 = no limit) |
 | `sensor.pv_control_version` | Deployed build (see [Build & Deploy](../../README.md#build--deploy)), also the "Firmware" of the PV Control device |
-| `sensor.pv_control_health` | `ok` / `degraded` / `error` — see [Health](#health) |
+| `sensor.pv_control_health` | `ok` / `notice` / `degraded` / `error` — see [Health](#health) |
 | `sensor.pv_control_load_forecast` | Coming night's load (22:00–08:00, kWh) by the weather-aware model — see [Load forecast](#load-forecast) |
 | `sensor.pv_control_pv_forecast` | Tomorrow's PV (kWh) of the main forecast source, corrected by what it learned — see [PV forecast](#pv-forecast) |
 
@@ -121,7 +121,7 @@ also gives the planners the PV they plan with — see **Steering** below.
   with none usable the raw Open-Meteo forecast. A source's runs are merged — a GeoSphere run starts at its own time,
   the hours before it stay from the earlier runs; quarters the steering source doesn't have come from the next usable
   source. The running-average correction (today's measured PV) applies on top as before. The first cycle after a start
-  waits for the first run (at most 75 s). Health: degraded while another source than the first steers or none can;
+  waits for the first run (at most 75 s). Health: notice while another source than the first steers, degraded when none can;
   a change of the steering source is logged (`PV forecast steering: …`). The shadow's Open-Meteo source always reads
   the raw entities (`Prediction_PVRaw`).
 - **`sensor.pv_control_pv_forecast`**: state = tomorrow's PV the planners use (Steer: the steering forecast's total;
@@ -145,22 +145,30 @@ status's last change.
 
 `sensor.pv_control_health` sums up the checks below every 15-s cycle. A problem counts after 30 s (a single 15-s sensor blip doesn't) and until it has been gone for 1 min; the state is the worst counting problem.
 
-| Check | `degraded` | `error` |
-|---|---|---|
-| Battery SoC | unknown, last value used (≤ 2 min) | unavailable > 2 min → inverter in normal mode |
-| Inverter data (run mode, battery/grid/PV power, house load) | unknown | unknown > 2 min |
-| Import prices | a configured source has no data / no source has data, the last known prices in use / tomorrow's prices missing after 16:00 | no price for now, not even a held one (mode `normal`, reason `NoPrices`) |
-| PV forecast, load prediction | a PV forecast source unavailable | prediction invalid |
-| 15-s cycle | one failed | 3+ failed in a row |
-| Warm water | heat pump entities unavailable (control paused) | — |
-| Off-grid | the inverter off-grid (`GridStatusEntity`), or back on-grid while the loads stay paused | — |
-| DataLogger | newest hourly row older than 2 h | — |
-| Weather forecast (load model) | none yet or older than 3 h | — |
-| Load forecast (`Mode: Model`) | fell back to the average | — |
-| Import cap | first import counter failed (fallback in use) / a quarter over `ImportCapWarnW` (9.95 kW) in the last hour | no import counter works, or none configured |
-| Inverter sync | inverter not in the commanded mode for 2 min | HA reconciler stopped retrying |
+- `ok`: nothing found.
+- `notice`: everything runs as well as normal, a configured fallback took over. Shown by the sensor only, no notification.
+- `degraded`: it runs, but worse than normal — old or estimated data, something paused, a limit passed.
+- `error`: a part of its job can't be done.
 
-Attributes: `summary` (the problems in one line), `issues` (`key`, `level`, `message`, `since`), `last_cycle` (when a cycle last published its inverter command — a cycle that throws before it doesn't move it), `version`. If NetDaemon itself stops, or every cycle fails, `last_cycle` gets old (2 min): HA's inverter sync applies no new command and no refresh (a Manual Mode charge is set back to Self Use after 5 min), the import limit falls back to the cap, the stopped alarm fires. The automation [`HA/Health.yaml`](HA/Health.yaml) notifies on every level change (PVControl publishes the attributes before the level, so the message carries the matching summary; after a restart the issues that counted are restored, so a lasting problem doesn't read "ok" first), when PVControl stopped running (`last_cycle` older than 2 min) and when it runs again (ntfy to `notify.ha_warnings`; replace it with your notify action).
+| Check | `notice` | `degraded` | `error` |
+|---|---|---|---|
+| Battery SoC | — | unknown, last value used (≤ 2 min) | unavailable > 2 min → inverter in normal mode |
+| Inverter data (run mode, battery/grid/PV power, house load) | — | unknown | unknown > 2 min |
+| Import prices | a configured source has no data, another one has | no source has data, the last known prices in use / tomorrow's prices missing after 16:00 | no price for now, not even a held one (mode `normal`, reason `NoPrices`) |
+| PV forecast, load prediction | — | a PV forecast source (Open-Meteo entity) unavailable | prediction invalid |
+| PV forecast steering (`Mode: Steer`) | another source than the first steers | no source can steer, the raw Open-Meteo forecast in use | — |
+| DP planner (selected) | — | its plan stale or missing, the greedy plan steers | — |
+| 15-s cycle | — | one failed | 3+ failed in a row |
+| Warm water | — | heat pump entities unavailable (control paused) | — |
+| Off-grid | — | the inverter off-grid (`GridStatusEntity`), or back on-grid while the loads stay paused | — |
+| DataLogger | — | newest hourly row older than 2 h | — |
+| Weather forecast (load model) | — | none yet or older than 3 h | — |
+| Load forecast (`Mode: Model`) | — | fell back to the average | — |
+| Import cap | first import counter failed, a fallback counts | a quarter over `ImportCapWarnW` (9.95 kW) in the last hour | no import counter works, or none configured |
+| Inverter sync | — | inverter not in the commanded mode for 2 min | HA reconciler stopped retrying |
+| Instances | — | — | more than one live PVControl instance |
+
+Attributes: `summary` (the problems in one line), `issues` (`key`, `level`, `message`, `since`), `last_cycle` (when a cycle last published its inverter command — a cycle that throws before it doesn't move it), `version`. If NetDaemon itself stops, or every cycle fails, `last_cycle` gets old (2 min): HA's inverter sync applies no new command and no refresh (a Manual Mode charge is set back to Self Use after 5 min), the import limit falls back to the cap, the stopped alarm fires. The automation [`HA/Health.yaml`](HA/Health.yaml) notifies on every level change except between `ok` and `notice` (PVControl publishes the attributes before the level, so the message carries the matching summary; after a restart the issues that counted are restored, so a lasting problem doesn't read "ok" first), when PVControl stopped running (`last_cycle` older than 2 min) and when it runs again (ntfy to `notify.ha_warnings`; replace it with your notify action).
 
 **States after a start:** NetDaemon reloads the apps on every connect to HA (a deploy, an HA restart). PVControl then reads all states from HA once more — before it restores anything, and again 2 min later — and reads an entity from that copy wherever NetDaemon's cache holds it older, until the cache has a newer value (`SettledHaContext`; the log names each corrected entity).
 
@@ -536,4 +544,4 @@ dotnet test tests/PVControl.Tests
 | `RestartStateTests` | After a restart the planners continue from the published state: a running bulk charge stays bulk; a user override or the bug-fix kick isn't taken |
 | `CostMeterTests` | The cost meters' € totals: the first reading is the base, each increase at the price of its moment, a counter blip to 0 and back isn't booked, a daily reset is (`CounterReader`, one reading of look-ahead — also the cost tracker's import/export/battery counters); every consumer gets the house's source mix |
 | `SourceSharesTests` | What a kWh costs by source (battery average cost, loads' cost totals), the cost log's booking (a row not stored is booked by the retry), the shared price lookup |
-| `HealthTests` | Health sensor: debounce (single blip stays ok, clear after 1 min, escalation), checks (SoC, prices incl. the disabled primary source, tomorrow's prices, cycle failures, DataLogger, forecasts, warm water) |
+| `HealthTests` | Health sensor: debounce (single blip stays ok, clear after 1 min, escalation), the levels' rank (notice under degraded), checks (SoC, prices incl. the disabled primary source, tomorrow's prices, cycle failures, DataLogger, forecasts, warm water) |

@@ -38,7 +38,8 @@ public static class HealthChecks
   }
 
   /// <summary>Import prices: none for now = error (the mode falls back to normal); only held ones (every source without
-  /// data, <see cref="PriceList.MergeHeld"/>), a source without data or tomorrow missing after <see cref="TomorrowPricesBy"/> = degraded.</summary>
+  /// data, <see cref="PriceList.MergeHeld"/>) or tomorrow missing after <see cref="TomorrowPricesBy"/> = degraded; a source without data
+  /// while another has some = notice.</summary>
   /// <param name="now">Current time.</param>
   /// <param name="withoutData">Configured price entities without any data.</param>
   /// <param name="used">The one in use (data reaching furthest); null if none has data.</param>
@@ -59,7 +60,7 @@ public static class HealthChecks
     // All sources are equal (the furthest wins), so which one is used isn't an issue — one
     // without any data is (failed integration, disabled entry), there's one fallback less.
     if (withoutData.Count > 0)
-      yield return new HealthIssue("price_source", HealthLevel.degraded, $"Price source {string.Join(", ", withoutData)} has no data, using {used}");
+      yield return new HealthIssue("price_source", HealthLevel.notice, $"Price source {string.Join(", ", withoutData)} has no data, using {used}");
     if (now.TimeOfDay >= TomorrowPricesBy && end < now.Date.AddDays(2))
       yield return new HealthIssue("prices_tomorrow", HealthLevel.degraded, $"Tomorrow's prices not published yet (prices until {end:dd.MM. HH:mm})");
   }
@@ -79,8 +80,8 @@ public static class HealthChecks
       yield return new HealthIssue("pv_forecast_source", HealthLevel.degraded, $"PV forecast source unavailable: {string.Join(", ", unavailableSources)}");
   }
 
-  /// <summary>The PV forecast's steering (<see cref="PvForecast.PvForecastMode.Steer"/>): degraded while another source than
-  /// the first steers, or none can (the raw Open-Meteo forecast then); nothing before the shadow's first run.</summary>
+  /// <summary>The PV forecast's steering (<see cref="PvForecast.PvForecastMode.Steer"/>): notice while another source than
+  /// the first steers, degraded when none can (the raw Open-Meteo forecast then); nothing before the shadow's first run.</summary>
   /// <param name="steer">Steer mode.</param>
   /// <param name="ran">The shadow finished a run.</param>
   /// <param name="steering">The steering forecast; null: none.</param>
@@ -90,7 +91,7 @@ public static class HealthChecks
     if (steering is null)
       yield return new HealthIssue("pv_forecast_steering", HealthLevel.degraded, "PV forecast: no source can steer, raw Open-Meteo used");
     else if (steering.Fallback)
-      yield return new HealthIssue("pv_forecast_steering", HealthLevel.degraded, $"PV forecast steered by {steering.Source} — {steering.Reason}");
+      yield return new HealthIssue("pv_forecast_steering", HealthLevel.notice, $"PV forecast steered by {steering.Source} — {steering.Reason}");
   }
 
   /// <summary>The inverter off-grid (<see cref="OffGrid.OffGridTracker"/>): degraded while it lasts (the monitor's 30-s
@@ -138,7 +139,7 @@ public static class HealthChecks
   /// <summary>How long a quarter over the import cap stays reported.</summary>
   public static readonly TimeSpan OverCapReportedFor = TimeSpan.FromHours(1);
 
-  /// <summary>Import cap: no import counter configured or working = error (the guard is blind), only a fallback counter = degraded, a recent quarter over the warning line = degraded.</summary>
+  /// <summary>Import cap: no import counter configured or working = error (the guard is blind), only a fallback counter = notice, a recent quarter over the warning line = degraded.</summary>
   /// <param name="capW">The cap, W; 0 = off (no issues).</param>
   /// <param name="warnW">The warning line, W (above the cap: the cap is the guard's aim).</param>
   /// <param name="activeSource">Index of the counter in use; -1 = none works.</param>
@@ -154,7 +155,7 @@ public static class HealthChecks
     else if (activeSource < 0)
       yield return new HealthIssue("import_cap", HealthLevel.error, "No grid import counter works — import cap can't be kept");
     else if (activeSource > 0)
-      yield return new HealthIssue("import_counter", HealthLevel.degraded, $"Import counter {sources[0]} failed — using {sources[activeSource]}");
+      yield return new HealthIssue("import_counter", HealthLevel.notice, $"Import counter {sources[0]} failed — using {sources[activeSource]}");
     if (lastOverCap is { } q && q.AvgKw * 1000 > warnW && now - q.Start < OverCapReportedFor + TimeSpan.FromMinutes(TimeRange.SlotMinutes))
       yield return new HealthIssue("import_over_cap", HealthLevel.degraded, $"Quarter {q.Start:HH:mm} imported {q.AvgKw:F2} kW, over {warnW / 1000.0:F1} kW (cap {capW / 1000.0:F1} kW)");
   }

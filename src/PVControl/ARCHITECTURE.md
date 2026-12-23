@@ -462,6 +462,12 @@ because a restart started the monitor empty (12:19:46, NetDaemon re-initialised 
 reconnect: ok, 45 s later degraded again) — the issues that counted are restored from the sensor now
 (`HealthMonitor.Restore`): a lasting problem stays, a gone one clears after its minute.
 
+`notice` (2026-12-23): Energy-Charts' API was down, the other price source had every price, and health sent a
+notification and stayed `degraded` although nothing ran worse. A fallback somebody configured is there to be used: while one does the
+job as well as the first — a price source, the PV forecast's next source, the import counter — the level is `notice`,
+shown without a message. It isn't `ok`, since there is one fallback less, and the next failure is one that counts. What
+makes the plan or the control worse stays `degraded`: held prices, the raw PV forecast, the load average, the greedy plan.
+
 ---
 
 ## Schedulable loads
