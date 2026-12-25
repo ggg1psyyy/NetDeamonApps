@@ -496,6 +496,7 @@ namespace NetDeamon.apps.PVControl
             && (float?)HaState.Number(newState) is { } power && power > 0)
         {
           load.LearnedPower = Math.Round(power);
+          _importCap = _importCap with { Memory = _importCap.Memory with { PeakDrawW = 0 } };   // the wall box set lower: a paused load resumes on the new value
           await PVCC_EntityManager.SetStateAsync(entity.EntityId, load.LearnedPowerW.ToString(CultureInfo.InvariantCulture));
         }
         if (load.EnforceReadyByEntity is not null && entity.EntityId == load.EnforceReadyByEntity.EntityId)
@@ -1336,7 +1337,9 @@ namespace NetDeamon.apps.PVControl
             ExtraLoadsPaused: _importCap.PauseExtraLoads,
             MaxChargeA: maxA,
             VoltageV: PVCC_Config.BatteryVoltageV,
-            ReactionSeconds: PVCC_Config.ImportCapReactionSeconds));
+            ReactionSeconds: PVCC_Config.ImportCapReactionSeconds,
+            Now: now,
+            Memory: _importCap.Memory));
       UpdateShave(now);
 
       if (now - _importSensorsPublished < TimeSpan.FromMinutes(1))

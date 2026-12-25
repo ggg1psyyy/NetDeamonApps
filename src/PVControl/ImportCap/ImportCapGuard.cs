@@ -18,10 +18,19 @@ namespace NetDeamon.apps.PVControl.ImportCap;
 /// <param name="MaxChargeA">Hardware charge current limit, A.</param>
 /// <param name="VoltageV">Battery voltage, V (W per A).</param>
 /// <param name="ReactionSeconds">How long a requested change takes to show at the meter, s.</param>
+/// <param name="Now">Now (how long the room for a resume has lasted).</param>
+/// <param name="Memory">What the last decision left (<see cref="GuardDecision.Memory"/>).</param>
 public readonly record struct GuardInput(
   int CapW, double ElapsedSeconds, double? ImportedWh, int GridImportW, int HouseLoadW, int PvW,
   int ExtraLoadsW, bool ExtraLoadsOn, int ExtraLoadsNominalW, bool ExtraLoadsPaused,
-  double MaxChargeA, int VoltageV, int ReactionSeconds, int ExtraLoadsStartingW = 0);
+  double MaxChargeA, int VoltageV, int ReactionSeconds, int ExtraLoadsStartingW = 0, DateTime Now = default, GuardMemory Memory = default);
+
+/// <summary>What the guard carries from one cycle to the next.</summary>
+/// <param name="Base1">The house's net draw without the extra loads as measured last cycle, W; null = none yet.</param>
+/// <param name="Base2">The same, the cycle before.</param>
+/// <param name="PeakDrawW">The most the extra loads drew since they were asked to run, W.</param>
+/// <param name="RoomSince">Since when there has been room to resume the paused loads without a break; null = none.</param>
+public readonly record struct GuardMemory(int? Base1 = null, int? Base2 = null, int PeakDrawW = 0, DateTime? RoomSince = null);
 
 /// <summary>Result of <see cref="ImportCapGuard.Decide"/>.</summary>
 /// <param name="ChargeLimitA">Battery charge current limit, A.</param>
@@ -38,8 +47,9 @@ public readonly record struct GuardInput(
 /// <param name="ShaveNeedW">Battery discharge that keeps the quarter at <see cref="ShaveLimitW"/>, W: the grid's net demand
 /// without the battery (house load less PV — an extra load still drawing while its pause goes through included) above it.</param>
 /// <param name="NetDemandW">That net demand, W (house load less PV).</param>
+/// <param name="Memory">For the next cycle's decision.</param>
 public readonly record struct GuardDecision(double ChargeLimitA, bool PauseExtraLoads, int HeadroomW, int AllowedW, double ProjectedKw, string Reason,
-  double RoomA = double.MaxValue, int ShaveLimitW = int.MaxValue, int ShaveNeedW = 0, int NetDemandW = 0);
+  double RoomA = double.MaxValue, int ShaveLimitW = int.MaxValue, int ShaveNeedW = 0, int NetDemandW = 0, GuardMemory Memory = default);
 
 /// <summary>
 /// Keeps the mean grid import of every 15-min block under the cap: throttles the battery's grid
@@ -54,6 +64,24 @@ public static class ImportCapGuard
 
   /// <summary>Margin before a paused extra load resumes, W (no flapping at the edge).</summary>
   public const int ResumeMarginW = 500;
+
+  /// <summary>How long the room for a paused extra load must have lasted before it resumes: every resume starts the car over its
+  /// cloud, which needs minutes to report it — an oven's thermostat must not switch the car.</summary>
+  public static readonly TimeSpan ResumeAfter = TimeSpan.FromMinutes(3);
+
+  /// <summary>
+  /// The house's net draw without the extra loads from the last three cycles, W: the middle one. The house load and a
+  /// load's own meter are two devices, the meter 2–10 s behind (56 switches, 2026-12-25): a cycle in between sees the
+  /// house already without the car and the car still drawing (−10 kW), or the car's start as the house's. That is one
+  /// cycle at most, and the middle value leaves it out. With two values the higher one (less room).
+  /// </summary>
+  /// <param name="now">This cycle's, W.</param>
+  /// <param name="last">The last cycle's; null = none.</param>
+  /// <param name="before">The one before; null = none.</param>
+  public static int SettledBaseW(int now, int? last, int? before) =>
+    last is not { } a ? now
+    : before is not { } b ? Math.Max(now, a)
+    : Math.Max(Math.Min(now, a), Math.Min(Math.Max(now, a), b));
 
   /// <summary>More than this mean import is impossible for a house connection, W: a counter reading above it is wrong
   /// (e.g. a unit error), and the quarter is estimated from the power instead.</summary>
@@ -136,7 +164,8 @@ public static class ImportCapGuard
     string reason = $"{missing} unavailable — extra loads paused";
     return last.Reason is null
       ? Unlimited(maxA, reason, pause: true)
-      : last with { PauseExtraLoads = true, Reason = reason, ShaveNeedW = 0, ShaveLimitW = int.MaxValue, NetDemandW = 0 };   // no shave from an old picture
+      : last with { PauseExtraLoads = true, Reason = reason, ShaveNeedW = 0, ShaveLimitW = int.MaxValue, NetDemandW = 0,
+          Memory = last.Memory with { RoomSince = null } };   // no shave from an old picture, no room seen
   }
 
   /// <summary>A decision without a limit: the battery's highest current, no headroom bound, no shaving (the cap off, no
@@ -169,23 +198,31 @@ public static class ImportCapGuard
     double budgetWh = BudgetWh(reaction);
     double allowedW = effective >= MinEffectSeconds ? Math.Min(g.CapW, budgetWh * 3600 / effective) : g.CapW;
 
-    // What the battery may take: the cap less the house's own net draw and the extra loads. The extra loads count what
-    // they draw (asked or not — the charger switched on outside PVControl is import all the same); one asked that is
-    // still starting up counts its usual power on top until it draws.
-    int baseW = g.HouseLoadW - g.ExtraLoadsW - g.PvW;
-    int extraW = g.ExtraLoadsW + (g.ExtraLoadsOn && !g.ExtraLoadsPaused ? g.ExtraLoadsStartingW : 0);
-    double batteryW = allowedW - baseW - extraW;
+    // What the battery may take: the cap less the net demand — the house and the extra loads as they draw (asked or not:
+    // the charger switched on outside PVControl is import all the same). One asked that is still starting up counts its
+    // usual power on top of the house until it draws; the demand is never less than what is measured.
+    int netDemandW = g.HouseLoadW - g.PvW;
+    int measuredBaseW = netDemandW - g.ExtraLoadsW;
+    int baseW = SettledBaseW(measuredBaseW, g.Memory.Base1, g.Memory.Base2);
+    bool starting = g.ExtraLoadsOn && !g.ExtraLoadsPaused && g.ExtraLoadsStartingW > 0;
+    int demandW = starting ? Math.Max(netDemandW, baseW + g.ExtraLoadsW + g.ExtraLoadsStartingW) : netDemandW;
+    double batteryW = allowedW - demandW;
     // Battery power → charge current, 0.1 A steps rounded down; the room unclamped, the limit within the hardware maximum.
     double RoomFor(double w) => Math.Max(0, Math.Floor(w / Math.Max(1, g.VoltageV) * 10) / 10);
     double roomA = RoomFor(batteryW);
 
+    // A resume needs room for what the loads take: their usual power, or what they drew this time if that was more (the wall
+    // box set from 10 to 16 A: 10.5 kW drawn, 6 kW learned — resumed every 15 s, live 2026-12-25), with a margin, for a while.
+    int peakDrawW = g.ExtraLoadsOn ? Math.Max(g.Memory.PeakDrawW, g.ExtraLoadsW) : 0;
+    int resumeNeedW = Math.Max(g.ExtraLoadsNominalW, peakDrawW) + ResumeMarginW;
+    DateTime? roomSince = g.ExtraLoadsOn && g.ExtraLoadsPaused && allowedW - baseW >= resumeNeedW ? g.Memory.RoomSince ?? g.Now : null;
     bool pause = g.ExtraLoadsOn && (g.ExtraLoadsPaused
-      ? allowedW - baseW < g.ExtraLoadsNominalW + ResumeMarginW   // resumes only with room to spare
+      ? roomSince is not { } since || g.Now - since < ResumeAfter
       : batteryW < 0);                                            // battery at 0 A and still over
     if (pause) roomA = RoomFor(allowedW - baseW);
     double limitA = Math.Min(roomA, g.MaxChargeA);
 
-    int headroom = (int)(Math.Min(allowedW, g.CapW) - baseW - (pause ? 0 : extraW));
+    int headroom = (int)(Math.Min(allowedW, g.CapW) - (pause ? baseW : demandW));
 
     // The battery's shaving works on the unused budget, not the cap: it reacts within a cycle, so only what the quarter's
     // mean really needs is discharged. At the end of the quarter the next one starts with the full cap.
@@ -195,13 +232,13 @@ public static class ImportCapGuard
     int shaveLimitW = shaveEffective >= MinEffectSeconds
       ? (int)Math.Clamp(shaveBudgetWh * 3600 / shaveEffective, 0, MaxShaveLimitW)
       : g.CapW;
-    int netDemandW = g.HouseLoadW - g.PvW;
     int shaveNeedW = Math.Max(0, netDemandW - shaveLimitW);
-    string reason = pause ? $"extra loads paused: {allowedW / 1000:F1} kW allowed, house {baseW / 1000.0:F1} kW"
+    string reason = pause ? $"extra loads paused: {allowedW / 1000:F1} kW allowed, house {baseW / 1000.0:F1} kW, {resumeNeedW / 1000.0:F1} kW needed to resume"
       : limitA < g.MaxChargeA ? $"charge limited to {limitA:F1} A: {allowedW / 1000:F1} kW allowed for the rest of the quarter"
       : "no limit needed";
     if (g.ImportedWh is not null && !plausible) reason += $" (counter implausible: {g.ImportedWh / 1000:F1} kWh, estimated)";
-    return new GuardDecision(limitA, pause, headroom, (int)allowedW, Math.Round(projectedKw, 2), reason, roomA, shaveLimitW, shaveNeedW, netDemandW);
+    return new GuardDecision(limitA, pause, headroom, (int)allowedW, Math.Round(projectedKw, 2), reason, roomA, shaveLimitW, shaveNeedW, netDemandW,
+      new GuardMemory(measuredBaseW, g.Memory.Base1, peakDrawW, pause ? roomSince : null));
   }
 
   /// <summary>

@@ -247,10 +247,13 @@ public class ImportCapTests
   // ── ImportCapGuard ───────────────────────────────────────────────────────────────────
 
   static GuardInput Live(double elapsed, double? importedWh, int gridW, int houseW, int evW = 1922, bool evOn = true, bool evPaused = false, int pvW = 260,
-    int nominalW = 1930, int startingW = 0) =>
+    int nominalW = 1930, int startingW = 0, GuardMemory memory = default) =>
     new(CapW: 9800, ElapsedSeconds: elapsed, ImportedWh: importedWh, GridImportW: gridW, HouseLoadW: houseW, PvW: pvW,
       ExtraLoadsW: evW, ExtraLoadsOn: evOn, ExtraLoadsNominalW: nominalW, ExtraLoadsPaused: evPaused,
-      MaxChargeA: 30, VoltageV: 245, ReactionSeconds: 90, ExtraLoadsStartingW: startingW);
+      MaxChargeA: 30, VoltageV: 245, ReactionSeconds: 90, ExtraLoadsStartingW: startingW, Now: T0, Memory: memory);
+
+  /// <summary>Room for a resume that has lasted long enough.</summary>
+  static readonly GuardMemory RoomLongEnough = new(RoomSince: T0 - ImportCapGuard.ResumeAfter);
 
   [Fact]
   public void Guard_LiveCase_2026_10_25_0930_NoLimitNeeded()
@@ -309,10 +312,14 @@ public class ImportCapTests
     Assert.True(pause.PauseExtraLoads);
     Assert.Equal(6.3, pause.ChargeLimitA, 1); // the rest after the house's 8.24 kW net
 
-    var stillTight = ImportCapGuard.Decide(Live(60, 160, 7500, 7500 + 260, evW: 0, evPaused: true));
+    var stillTight = ImportCapGuard.Decide(Live(60, 160, 7500, 7500 + 260, evW: 0, evPaused: true, memory: RoomLongEnough));
     Assert.True(stillTight.PauseExtraLoads); // 2.3 kW room < 1.93 kW + margin
-    var room = ImportCapGuard.Decide(Live(60, 160, 7000, 7000 + 260, evW: 0, evPaused: true));
+    Assert.Null(stillTight.Memory.RoomSince); // no room: the time starts again
+    var room = ImportCapGuard.Decide(Live(60, 160, 7000, 7000 + 260, evW: 0, evPaused: true, memory: RoomLongEnough));
     Assert.False(room.PauseExtraLoads);
+    var justNow = ImportCapGuard.Decide(Live(60, 160, 7000, 7000 + 260, evW: 0, evPaused: true));
+    Assert.True(justNow.PauseExtraLoads);
+    Assert.Equal(T0, justNow.Memory.RoomSince);
   }
 
   [Fact]
@@ -349,7 +356,7 @@ public class ImportCapTests
     var starting = ImportCapGuard.Decide(Live(60, 20, 1200, 1200, evW: 0, nominalW: 6900, pvW: 0, startingW: 6900));
     Assert.Equal(9800 - 1200 - 6900, starting.HeadroomW);
     Assert.True(starting.ChargeLimitA < 30);
-    var paused = ImportCapGuard.Decide(Live(60, 20, 1200, 1200, evW: 0, evPaused: true, nominalW: 6900, pvW: 0, startingW: 6900));
+    var paused = ImportCapGuard.Decide(Live(60, 20, 1200, 1200, evW: 0, evPaused: true, nominalW: 6900, pvW: 0, startingW: 6900, memory: RoomLongEnough));
     Assert.Equal(9800 - 1200, paused.HeadroomW);   // a paused load reserves nothing; its resume needs room for 6.9 kW + margin
     Assert.False(paused.PauseExtraLoads);          // 8.6 kW room ≥ 6.9 + 0.5
   }
@@ -365,6 +372,89 @@ public class ImportCapTests
     Assert.Equal(9800 - 1200 - 6900, d.HeadroomW);
     Assert.Equal(0, ImportCapGuard.StartingReserveW(6900, 7100));
     Assert.Equal(6900, ImportCapGuard.StartingReserveW(6900, -5));
+  }
+
+  /// <summary>One 15-s cycle at a 9.9-kW cap, the guard's own state carried on; the import so far estimated from the power.</summary>
+  static GuardDecision Cycle(GuardDecision last, DateTime now, int houseW, int evW, int learnedW, int batteryW = 0, int startingW = 0) =>
+    ImportCapGuard.Decide(new GuardInput(CapW: 9900, ElapsedSeconds: (now - TimeRange.Floor(now, TimeRange.SlotMinutes)).TotalSeconds, ImportedWh: null,
+      GridImportW: Math.Min(houseW + batteryW, 9900), HouseLoadW: houseW, PvW: 0, ExtraLoadsW: evW, ExtraLoadsOn: true, ExtraLoadsNominalW: learnedW,
+      ExtraLoadsPaused: last.PauseExtraLoads, MaxChargeA: 30, VoltageV: 230, ReactionSeconds: 90, ExtraLoadsStartingW: startingW, Now: now, Memory: last.Memory));
+
+  /// <summary>
+  /// The guard and the car together, from a drawing car on: Home Assistant stops the car 75 s after the pause and starts it
+  /// 75 s after the resume; the house load shows a switch at once, the car's own meter one cycle later (2–10 s live).
+  /// Returns when the pause changed.
+  /// </summary>
+  static List<(int Second, bool Paused)> Replay(int carW, int learnedW, Func<int, int> houseWithoutCarW, int seconds)
+  {
+    var changes = new List<(int, bool)>();
+    var last = Cycle(default, T0.AddSeconds(-30), houseWithoutCarW(0), 0, learnedW);
+    last = Cycle(last, T0.AddSeconds(-15), houseWithoutCarW(0), 0, learnedW);
+    bool draws = true, drewLastCycle = false;
+    int changedAt = -1000;
+    for (int s = 0; s <= seconds; s += 15)
+    {
+      if (s - changedAt == 75) draws = !last.PauseExtraLoads;
+      var next = Cycle(last, T0.AddSeconds(s), houseWithoutCarW(s) + (draws ? carW : 0), drewLastCycle ? carW : 0, learnedW);
+      drewLastCycle = draws;
+      if (next.PauseExtraLoads != last.PauseExtraLoads) { changes.Add((s, next.PauseExtraLoads)); changedAt = s; }
+      last = next;
+    }
+    return changes;
+  }
+
+  [Fact]
+  public void Guard_Live20261225_TheCarDrawsMoreThanLearned_OnePause_NoResume()
+  {
+    // The wall box set from 10 to 16 A: 10.5 kW drawn, 6 kW learned. It paused and resumed every 15 s, then every 75 s for
+    // 1.5 h (the car's meter behind the house load at every stop), the battery shaved from 23 to 12 %.
+    Assert.Equal([(0, true)], Replay(carW: 10500, learnedW: 5990, _ => 400, seconds: 3600));
+  }
+
+  [Fact]
+  public void Guard_AnOvenBesideTheCar_ResumesOnceItHasBeenOffForAWhile()
+  {
+    // 10 A (6.1 kW) beside 3.9 kW: over the cap. The stop seen by the house load first is no room; the oven off from minute 10 is.
+    var changes = Replay(carW: 6100, learnedW: 5990, s => s < 600 ? 3900 : 400, seconds: 1800);
+    Assert.Equal([(0, true), (615 + (int)ImportCapGuard.ResumeAfter.TotalSeconds, false)], changes);   // one cycle until the drop is settled
+    // Its thermostat (2 min on, 2 min off) doesn't switch the car.
+    Assert.Equal([(0, true)], Replay(carW: 6100, learnedW: 5990, s => s / 120 % 2 == 0 ? 3900 : 400, seconds: 3600));
+  }
+
+  [Fact]
+  public void Guard_Live20261216_TheCarsStartSeenByTheHouseFirst_NoPause()
+  {
+    // 01:26:30: the house load already at 5.0 kW, the car's meter still at 0: its usual 6 kW was reserved on top of its own
+    // start, a 15-s pause at every start (12-16, 12-17, 12-18). The charge limit stays at what the car leaves.
+    var d = Cycle(default, T0.AddSeconds(0), 400, 0, 5990, batteryW: 3500, startingW: 5990);
+    d = Cycle(d, T0.AddSeconds(15), 400, 0, 5990, batteryW: 3500, startingW: 5990);
+    Assert.Equal(15.2, d.ChargeLimitA, 1);
+    d = Cycle(d, T0.AddSeconds(30), 5041, 0, 5990, batteryW: 3500, startingW: 5990);
+    Assert.False(d.PauseExtraLoads);
+    Assert.Equal(15.2, d.ChargeLimitA, 1);
+    d = Cycle(d, T0.AddSeconds(45), 6400, 6000, 5990, batteryW: 3500);
+    Assert.False(d.PauseExtraLoads);
+    Assert.Equal(15.2, d.ChargeLimitA, 1);
+    // At 16 A the start itself is over the cap: paused at once, no cycle waited.
+    Assert.True(Cycle(d, T0.AddSeconds(60), 10900, 0, 5990, startingW: 5990).PauseExtraLoads);
+  }
+
+  [Theory]
+  [InlineData(400, null, null, 400)]
+  [InlineData(400, 3900, null, 3900)]       // two values: the higher (less room)
+  [InlineData(-10172, 400, 400, 400)]       // the car stopped, its meter behind
+  [InlineData(5041, 400, 400, 400)]         // the car started, its meter behind
+  [InlineData(3900, 3900, 400, 3900)]       // the oven on, seen twice
+  [InlineData(400, 3900, 400, 400)]
+  public void SettledBaseW_TheMiddleOfThreeCycles(int now, int? last, int? before, int expected) =>
+    Assert.Equal(expected, ImportCapGuard.SettledBaseW(now, last, before));
+
+  [Fact]
+  public void Guard_Blind_NoRoomSeen()
+  {
+    var waiting = ImportCapGuard.Decide(Live(60, 160, 7000, 7000 + 260, evW: 0, evPaused: true));
+    Assert.NotNull(waiting.Memory.RoomSince);
+    Assert.Null(ImportCapGuard.Blind(waiting, "house load", 30).Memory.RoomSince);
   }
 
   [Fact]

@@ -1957,7 +1957,7 @@ than 3 minutes ago (`ImportCapGuard.StartUp`; the HA automation waits 90 s for t
 its usual power; otherwise the loads count what they measure. The cost: a car that starts drawing much later (plugged in
 with `Emergency` on) isn't prepared for — the guard sees it within a cycle and reacts within the reaction time, like
 any other sudden load (an oven); late in a quarter that can leave the quarter a little over the cap. A paused load's
-resume still needs room for its usual power plus the margin, so it doesn't flap, and the resume counts as a new start
+resume still needs room for its usual power plus the margin (more since 2026-12-25, below), and the resume counts as a new start
 (`SwitchedOnAt`: when the published charge_now last went on — the plan's session start stays at the original start
 through a pause). A starting load reserves its usual power less its live reading (`StartingReserveW`): the house load
 shows the ramp at once, the load's 2-min average only later, and the whole usual power on top would count it twice.
@@ -1998,6 +1998,33 @@ leaves a charge running while an EV pause goes through: netting the two would st
 last cycle is older than 2 min. Not covered: a bulk charge (leaving Manual Mode is an EEPROM write; its charge is
 throttled to 0 A first, then the EV paused) and `force_discharge`. With the cap off, the loops' limit is the number's
 30 kW (it was `cap_kw` × 1000 = 0, which would have shaved every import).
+
+### A paused car resumed at once, for 1.5 hours (2026-12-25)
+
+The wall box had been set from 10 to 16 A: the car drew 10.5 kW, more than the 9.9-kW cap alone. From 00:42 to 02:17 the
+guard paused and resumed it over and over; the battery shaved the excess down to its 12 % floor (from 23 %) and couldn't be
+refilled until the car was full at 04:19, the quarters went up to 11.7 kW. Two errors in the resume:
+
+- **The pause went by the measured power, the resume by the learned one.** 6 kW learned fit under the cap, 10.5 kW didn't:
+  resumed after 15 s, paused again — and as the HA automation acts on a `charge_now` that lasts a minute, the car never
+  noticed. The resume now needs room for the higher of the learned power and the most the loads drew since they were asked to
+  run (`GuardMemory.PeakDrawW`; gone with the session, a restart, or a charge power set by hand).
+- **House load less the car's meter are two devices.** The meter follows 2–10 s behind (56 switches that night): the cycle
+  right after a stop saw a house of 0.6 kW and a car of 10.7 — a base load of −10 kW, room for anything, resumed. The same
+  cycle at a start took the car for the house and reserved its usual power on top: a 15-s pause at every start at 10 A too
+  (12-16, 12-17, 12-18), without effect only because it was short. The base load is now the middle value of three cycles
+  (`SettledBaseW`): a lag shorter than a cycle spoils one of them at most. What the house and the car draw together needs no
+  such care — the house load has both — so a real excess still pauses at once.
+
+A resume also waits until the room has lasted 3 minutes (`ResumeAfter`): each one starts the car over its cloud, and an
+oven's thermostat would otherwise switch it every few minutes. Without the settled base load that wait would have turned the
+false pause at the start into a real stop.
+
+Two things this doesn't solve. A load learned above the cap is paused within a cycle of being asked to run (its reserve
+alone is over the cap) and never finds room to resume, so it never draws and the learned power stays: after lowering the
+wall box's current `charge_power` has to be set by hand.
+And a pause that comes within minutes of the car's start may not reach it: the HA stop script (outside this repo) takes the
+car's cloud status "not charging" as stopped, which was still the old one 3 min 45 s after that night's start.
 
 ### Snow on the panels isn't a forecast error (2026-12-16)
 
