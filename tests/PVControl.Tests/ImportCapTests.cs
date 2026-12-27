@@ -680,8 +680,8 @@ public class ImportCapTests
 }
 
 /// <summary>Entities PVControl removes at start: none of them may still be used by its HA files or its config
-/// (removing one that something still reads would break that silently). The removal itself (RemoveAsync over
-/// MQTT) needs HA and isn't unit tested.</summary>
+/// (removing one that something still reads would break that silently). The removal itself:
+/// <see cref="EntityRegistrationTests"/>.</summary>
 public class RetiredEntitiesTests
 {
   [Fact]

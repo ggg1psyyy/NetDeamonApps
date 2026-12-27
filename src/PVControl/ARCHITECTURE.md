@@ -1918,6 +1918,17 @@ on top (a total new to the file, or still without a number after the 2-minute se
 configuration; the start waits up to 2 minutes for price data (`PriceWaitAtStart`), then goes on with the held prices.
 The energy imported while PVControl is down isn't booked (the first counter reading after a start is the base).
 
+### Retired entities came back at every HA start (2026-12-27)
+
+After an HA restart (10:37:03) HA logged an invalid option `1` for `sensor.pv_control_inverter_command`, an entity retired
+long ago. NetDaemon creates an entity with a retained discovery config, but its `RemoveAsync` sends the empty config
+without the retain flag: HA drops the entity, the broker keeps the config — and HA creates the entity again at its next
+start, with its last retained state, until PVControl removes it about 30 s later. Four entities came back that way at
+every start in the log (since 2026-12-22). `PVControlCommon.RemoveEntity` publishes empty *retained* messages for the
+config, the state and the attributes through HA's `mqtt.publish`, which deletes them on the broker. It does so for every
+retired entity at every start: whether HA knows the entity says nothing about the broker, and for a topic without a
+retained message it's a no-op.
+
 ### The charge power isn't learned near full (2026-12-08)
 
 The EV moved from a portable charger (~1.9 kW, hardly any taper) to a wall box at 10 A × 3 phases (6.9 kW, the CT

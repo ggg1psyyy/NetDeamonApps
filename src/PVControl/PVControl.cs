@@ -153,10 +153,7 @@ namespace NetDeamon.apps.PVControl
         PVCC_Logger.LogWarning("No price data after {Seconds}s: starting with the held prices", (int)PriceWaitAtStart.TotalSeconds);
 
       foreach (var id in RetiredEntities)
-      {
-        if (new Entity(PVCC_HaContext, id).State != null)
-          await PVCC_EntityManager.RemoveAsync(id);
-      }
+        RemoveEntity(PVCC_HaContext, id);
       _house = new HouseEnergy();
       // The totals' own copy (file → HA → wait): before the entities are registered, which seed from it.
       _house.Totals = new TotalStore(AppFiles.PathOf(TotalStore.FileName, typeof(PVConfig).Assembly)) { Settled = _startSettled };
@@ -921,7 +918,7 @@ namespace NetDeamon.apps.PVControl
     private DateTime _vppCurvePublished;
     private DateTime? _inverterOutOfSyncSince;
     private DateTime _importSensorsPublished;
-    /// <summary>Entities of earlier versions, removed at start (once they're gone from HA a no-op): the EV's own
+    /// <summary>Entities of earlier versions, removed at start (<see cref="PVControlCommon.RemoveEntity"/>): the EV's own
     /// mode/target/charge_now, heavy loads, the inverter command sensor and the import cap's charge current
     /// limit — both now attributes of sensor.pv_control_mode (battery_current_a, cap_kw).</summary>
     public static readonly string[] RetiredEntities =

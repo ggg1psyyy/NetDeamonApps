@@ -115,6 +115,27 @@ namespace NetDeamon.apps.PVControl
       }
       return entity;
     }
+
+    /// <summary>What the MQTT broker keeps of an entity created by <see cref="RegisterSensor"/> (retained messages;
+    /// NetDaemon's default discovery prefix), the discovery config first: with it HA drops the entity.</summary>
+    /// <param name="entityId">Entity id, e.g. "sensor.pv_control_version".</param>
+    public static string[] RetainedTopics(string entityId)
+    {
+      string topic = $"homeassistant/{entityId.Replace('.', '/')}";
+      return [$"{topic}/config", $"{topic}/state", $"{topic}/attributes"];
+    }
+
+    /// <summary>Removes an entity of an earlier version from HA and from the broker: an empty retained message deletes the
+    /// one kept there. Not by IMqttEntityManager.RemoveAsync: it sends the empty config without the retain flag, so the
+    /// broker keeps the old one and HA creates the entity again at its next start. A no-op once it's gone; not conditional
+    /// on the entity's state in HA, which says nothing about the broker.</summary>
+    /// <param name="ha">HA (its MQTT integration publishes).</param>
+    /// <param name="entityId">The entity.</param>
+    public static void RemoveEntity(IHaContext ha, string entityId)
+    {
+      foreach (string topic in RetainedTopics(entityId))
+        ha.CallService("mqtt", "publish", data: new { topic, payload = "", retain = true });
+    }
   }
   public partial class PVConfig
   {

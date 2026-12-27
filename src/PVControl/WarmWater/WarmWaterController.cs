@@ -401,9 +401,8 @@ public sealed class WarmWaterController
       addConfig: new { min = 30, max = Config.MaxTemp, step = 0.5, mode = "slider", unit_of_measurement = "°C" },
       defaultValue: Config.BoostTempDefault.ToString(CultureInfo.InvariantCulture));
     // Up to 2026-10-20 the boost was a switch; a running heating is never stopped, so switching it
-    // off did almost nothing — it's a button now. Remove the old switch from HA.
-    if (new Entity(PVCC_HaContext, $"switch.{p}_boost").State is not null)
-      await PVCC_EntityManager.RemoveAsync($"switch.{p}_boost");
+    // off did almost nothing — it's a button now.
+    RemoveEntity(PVCC_HaContext, $"switch.{p}_boost");
     _boostEntity = await RegisterSensor($"button.{p}_boost", $"{Config.Name} - Boost", null, "mdi:shower-head");
     _planEntity = await RegisterSensor($"sensor.{p}_plan", $"{Config.Name} - Plan", null, "mdi:water-boiler-auto",
       defaultValue: "unknown");
