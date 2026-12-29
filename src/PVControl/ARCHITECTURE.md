@@ -464,7 +464,7 @@ reconnect: ok, 45 s later degraded again) — the issues that counted are restor
 
 `notice` (2026-12-23): Energy-Charts' API was down, the other price source had every price, and health sent a
 notification and stayed `degraded` although nothing ran worse. A fallback somebody configured is there to be used: while one does the
-job as well as the first — a price source, the PV forecast's next source, the import counter — the level is `notice`,
+job as well as the first — the PV forecast's next source, the import counter — the level is `notice`,
 shown without a message. It isn't `ok`, since there is one fallback less, and the next failure is one that counts. What
 makes the plan or the control worse stays `degraded`: held prices, the raw PV forecast, the load average, the greedy plan.
 
@@ -919,23 +919,24 @@ hh:00 for an hourly source, also :15/:30/:45 for a 15-min one. The action `epex_
 fetches and refreshes at once (2026-10-22 13:59 was such a manual call). So an hourly source
 always shows tomorrow on a full hour.
 
-`HA/PriceFetch.yaml` therefore calls `epex_spot.fetch_data` every 5 min from 12:45 until a source
-reaches the end of tomorrow. 2026-10-26: Energy-Charts showed tomorrow at 13:15 by itself, Awattar
+`HA/PriceFetch.yaml` therefore calls `epex_spot.fetch_data` every 5 min from 12:45 until the price
+sensor reaches the end of tomorrow — once per source, in parallel: a call without `device_id` asks them
+one after another and stops at the first that fails. 2026-10-26: Energy-Charts showed tomorrow at 13:15 by itself, Awattar
 only after a manual `fetch_data` at 13:24 (smartENERGY and ENTSO-E not yet then), while
 `sensor.pv_control_price_publication` had read ~14:00 on the four days before. Until then the
 13:00–14:00 quarters were decided on estimates — 2026-10-26 a charge flipped between 13:00 (0.3649,
 published) and an estimated night (0.3665) for an hour; with the real prices the night was
 0.373–0.386.
 
-Price source choice: the sources used to be a priority list (first with data wins). On
-2026-10-22 at 14:11 Awattar (hourly) and Energy-Charts (15 min, not configured then) had
-tomorrow, smartENERGY didn't — a source that has tomorrow should win, whichever it is and
-wherever it's listed. Now the source whose data reaches furthest is used (`PriceManager.FurthestSource`,
-tie → list order). This is safe because the sources carry the same EPEX prices: hour means of
-Energy-Charts' quarters vs Awattar's hours differed by at most 0.001 ct over 48 h, and the
-provider bills hourly (`ImportPriceResolution: Hourly`), so a 15-min source never brings finer
-prices. The health check's `price_source` now means "a source has no data at all" instead of
-"not the first one is used".
+**One price sensor (2026-12-29).** PVControl used to choose between several epex_spot sensors itself: first a priority
+list, from 2026-10-22 the one whose data reached furthest (that day at 14:11 Awattar and Energy-Charts had tomorrow,
+smartENERGY didn't — a source that has tomorrow should win, wherever it's listed). Every rename or removal of a source in
+HA then needed a change here too (2026-11-17; 2026-12-29 the Energy-Charts sensor was gone, one of the two configured).
+Now a template sensor in HA, `sensor.spot_market_price`, does the same choice for everything that needs prices, and
+PVControl reads only that one: no source list, no per-source publication times, no `price_source` notice. On the first day
+its 192 quarters were identical to those of all three sources (ENTSO-E, SMARD, Hofer). It keeps its last prices when every
+source is down, so health then says nothing until tomorrow's prices are missing at 16:00 — nothing is worse before that.
+The held prices stay: they cover the one sensor itself missing (renamed, a template error, HA starting).
 
 **One calculation, one function** (2026-10-23). A sweep for formulas written more than once
 moved them into `apps/Calculations.cs` (time ranges, W/Wh, SoC/Wh, charge time, weighted mean,

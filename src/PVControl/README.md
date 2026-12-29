@@ -154,7 +154,7 @@ status's last change.
 |---|---|---|---|
 | Battery SoC | — | unknown, last value used (≤ 2 min) | unavailable > 2 min → inverter in normal mode |
 | Inverter data (run mode, battery/grid/PV power, house load) | — | unknown | unknown > 2 min |
-| Import prices | a configured source has no data, another one has | no source has data, the last known prices in use / tomorrow's prices missing after 16:00 | no price for now, not even a held one (mode `normal`, reason `NoPrices`) |
+| Import prices | — | the price sensor has no data, the last known prices in use / tomorrow's prices missing after 16:00 | no price for now, not even a held one (mode `normal`, reason `NoPrices`) |
 | PV forecast, load prediction | — | a PV forecast source (Open-Meteo entity) unavailable | prediction invalid |
 | PV forecast steering (`Mode: Steer`) | another source than the first steers | no source can steer, the raw Open-Meteo forecast in use | — |
 | DP planner (selected) | — | its plan stale or missing, the greedy plan steers | — |
@@ -245,16 +245,16 @@ PVControl only publishes `sensor.pv_control_mode` (state = mode, attributes = ho
 |---|---|
 | `sensor.pv_control_current_import_price_brutto` | Current gross import price (€/kWh) incl. taxes, network, markup; `data` attribute holds the full price list |
 | `sensor.pv_control_current_export_price_brutto` | Current gross export/feed-in price (€/kWh); `data` attribute holds the full price list |
-| `sensor.pv_control_current_market_price` | Current market (exchange) price, netto (€/kWh), from the price source in use — whatever the tariff; `unknown` while no price covers now (never 0). The DataLogger logs it |
+| `sensor.pv_control_current_market_price` | Current market (exchange) price, netto (€/kWh), from the price sensor — whatever the tariff; `unknown` while no price covers now (never 0). The DataLogger logs it |
 | `sensor.pv_control_best_import_price_today` | Cheapest import price slot today (€/kWh) |
 | `sensor.pv_control_best_export_price_today` | Highest export price slot today (€/kWh) |
-| `sensor.pv_control_price_publication` | When tomorrow's prices arrived today (`HH:mm`, `pending`, or `published` after a restart) — the market's prices, whatever the tariff; attributes `prices_until` and `days` (the last 14 days' publication times, each with `sources`: when every price entity first had tomorrow) |
+| `sensor.pv_control_price_publication` | When tomorrow's prices arrived today (`HH:mm`, `pending`, or `published` after a restart) — the market's prices, whatever the tariff; attributes `prices_until` and `days` (the last 14 days' publication times) |
 
-Price sources (`CurrentImportPriceEntities`, ha_epex_spot sensors) are all equal: PVControl uses the one whose price data reaches furthest, so whichever publishes tomorrow first wins (on a tie the earlier one in the list). `ImportPriceResolution` applies to every source — with `Hourly`, a 15-min source gives the same hourly prices as an hourly one. A configured source without any data shows up as `price_source` in the health sensor.
+The market prices come from **one sensor**, `CurrentImportPriceEntity`: netto €/kWh, the published prices in its attribute `data` (a list of `start_time`, `end_time`, `price_per_kwh` — ha_epex_spot's format; hourly or quarter-hourly, `ImportPriceResolution` applies to both). With several sources, a template sensor in HA passes on the one whose data reaches furthest; PVControl doesn't choose between sources.
 
-Prices are **held**: a quarter no source gives any more keeps the last price PVControl had (day-ahead prices are final once published), from today's midnight on (checked every cycle: a dead source sends no updates). The plan estimates the quarters after the held list's end as usual (the same quarter a day earlier, +`EstimatedPricePremium`); the price shown and booked for now is always a real one. The held lists are kept in `held_prices.json` in the plugin's folder (kept by the deploy), so a restart while every source is down plans with them too. A fixed tariff needs no market price at all (its quarters come from the market list when there is one, else today and tomorrow). Only with no price for now at all — no source for more than a day (the held list used up at midnight), no fixed tariff — the mode is plain `normal` (reason `NoPrices`), never a plan priced at 0 €; the price sensors are then `unknown`, not 0.
+Prices are **held**: a quarter the price sensor doesn't give any more keeps the last price PVControl had (day-ahead prices are final once published), from today's midnight on (checked every cycle: a dead sensor sends no updates). The plan estimates the quarters after the held list's end as usual (the same quarter a day earlier, +`EstimatedPricePremium`); the price shown and booked for now is always a real one. The held lists are kept in `held_prices.json` in the plugin's folder (kept by the deploy), so a restart without the price sensor plans with them too. A fixed tariff needs no market price at all (its quarters come from the market list when there is one, else today and tomorrow). Only with no price for now at all — no prices for more than a day (the held list used up at midnight), no fixed tariff — the mode is plain `normal` (reason `NoPrices`), never a plan priced at 0 €; the price sensors are then `unknown`, not 0.
 
-The sources are the integration's **market price** sensors (raw EPEX price; its surcharge and tax stay 0 — PVControl adds markup, network fee and tax itself). The integration polls its sources on its own schedule; [`HA/PriceFetch.yaml`](HA/PriceFetch.yaml) calls `epex_spot.fetch_data` every 5 min from 12:45 until one source reaches the end of tomorrow, so the prices arrive minutes after the auction results instead of in the afternoon.
+The sensor carries the raw EPEX price (the **market price** sensors of ha_epex_spot; the integration's surcharge and tax stay 0 — PVControl adds markup, network fee and tax itself). The integration polls its sources on its own schedule; [`HA/PriceFetch.yaml`](HA/PriceFetch.yaml) calls `epex_spot.fetch_data` for every source every 5 min from 12:45 until the price sensor reaches the end of tomorrow, so the prices arrive minutes after the auction results instead of in the afternoon.
 
 ### Tariffs
 
@@ -269,7 +269,7 @@ The two tariff selects choose how prices are formed; the prices themselves come 
 |---|---|
 | `SameAsImport` | the import market price, scaled with `ExportPriceMultiplier`/`ExportPriceAddition`/`ExportPriceNetwork`/`ExportPriceTax` |
 | `Fixed` | `ExportPriceFixedEntity` (else `ExportPriceFixedValue`) + `ExportPriceFixedAddition` (negative: a deduction, e.g. a reference market value less the supplier's share), as paid |
-| `Market` | its own market price sources, `CurrentExportPriceEntities`, scaled as above |
+| `Market` | its own market price sensor, `CurrentExportPriceEntity`, scaled as above |
 
 On import the network fee (incl. `ImportPriceNetworkPeriods`) and `ImportPriceTax` apply to both tariffs. A fixed price needs no market price (its quarters cover today and tomorrow), and it gets no risk premium past the published data. `ImportTariffDefault` / `ExportTariffDefault` in `PVControl.yaml` only seed the selects; after that the selects keep the choice (a start with a select different from the default logs it).
 
@@ -544,4 +544,4 @@ dotnet test tests/PVControl.Tests
 | `RestartStateTests` | After a restart the planners continue from the published state: a running bulk charge stays bulk; a user override or the bug-fix kick isn't taken |
 | `CostMeterTests` | The cost meters' € totals: the first reading is the base, each increase at the price of its moment, a counter blip to 0 and back isn't booked, a daily reset is (`CounterReader`, one reading of look-ahead — also the cost tracker's import/export/battery counters); every consumer gets the house's source mix |
 | `SourceSharesTests` | What a kWh costs by source (battery average cost, loads' cost totals), the cost log's booking (a row not stored is booked by the retry), the shared price lookup |
-| `HealthTests` | Health sensor: debounce (single blip stays ok, clear after 1 min, escalation), the levels' rank (notice under degraded), checks (SoC, prices incl. the disabled primary source, tomorrow's prices, cycle failures, DataLogger, forecasts, warm water) |
+| `HealthTests` | Health sensor: debounce (single blip stays ok, clear after 1 min, escalation), the levels' rank (notice under degraded), checks (SoC, prices held or none, tomorrow's prices, cycle failures, DataLogger, forecasts, warm water) |

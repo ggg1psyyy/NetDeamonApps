@@ -190,11 +190,11 @@ public class TariffScheduleTests
     Assert.Null(TariffSources.ImportMissing(ImportTariff.Fixed, hasFixedEntity: false, fixedValue: 0.14125f));
     Assert.Null(TariffSources.ImportMissing(ImportTariff.Market, false, 0));
 
-    Assert.NotNull(TariffSources.ExportMissing(ExportTariff.Market, false, 0, marketEntities: 0));
-    Assert.Null(TariffSources.ExportMissing(ExportTariff.Market, false, 0, marketEntities: 1));
-    Assert.NotNull(TariffSources.ExportMissing(ExportTariff.Fixed, false, 0, 0));
-    Assert.Null(TariffSources.ExportMissing(ExportTariff.Fixed, true, 0, 0));
-    Assert.Null(TariffSources.ExportMissing(ExportTariff.SameAsImport, false, 0, 0));
+    Assert.NotNull(TariffSources.ExportMissing(ExportTariff.Market, false, 0, hasMarketEntity: false));
+    Assert.Null(TariffSources.ExportMissing(ExportTariff.Market, false, 0, hasMarketEntity: true));
+    Assert.NotNull(TariffSources.ExportMissing(ExportTariff.Fixed, false, 0, false));
+    Assert.Null(TariffSources.ExportMissing(ExportTariff.Fixed, true, 0, false));
+    Assert.Null(TariffSources.ExportMissing(ExportTariff.SameAsImport, false, 0, false));
   }
 
   [Theory]

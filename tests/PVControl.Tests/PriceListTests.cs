@@ -222,20 +222,35 @@ public class PriceListTests
     Assert.Equal(firstCharge, first.Time.ToString("dd HH:mm"));
   }
 
-  // ── Price source selection (PriceManager.FurthestSource) ──────────────────
+  // ── The price sensor (which source it takes the prices from is decided in HA) ──────────────
+
+  /// <summary>sensor.spot_market_price as HA gave it on 2026-12-29 18:06 (the first and the last of its 192 quarters).</summary>
+  [Fact]
+  public void FetchNettoPriceList_ReadsTheTemplateSensorOverTheSources()
+  {
+    var ha = new FakeHa();
+    var sensor = ha.Entity("sensor.spot_market_price", "0.10616");
+    ha.Attributes[sensor.EntityId] = """
+      {"source":"ENTSO-E","unit_of_measurement":"€/kWh","data":[
+        {"start_time":"2026-12-29T00:00:00+01:00","end_time":"2026-12-29T00:15:00+01:00","price_per_kwh":0.06189},
+        {"start_time":"2026-12-30T23:45:00+01:00","end_time":"2026-12-31T00:00:00+01:00","price_per_kwh":0.09194}]}
+      """;
+    var prices = PriceManager.FetchNettoPriceList(sensor);
+    Assert.Equal(DateTimeOffset.Parse("2026-12-31T00:00:00+01:00").LocalDateTime, prices.End);
+    Assert.Equal(0.06189f, prices.GetPrice(DateTimeOffset.Parse("2026-12-29T00:05:00+01:00").LocalDateTime), 5);
+    Assert.Equal(0.09194f, prices.GetPrice(DateTimeOffset.Parse("2026-12-30T23:50:00+01:00").LocalDateTime), 5);
+  }
 
   [Fact]
-  public void FurthestSource_Live20261022_FirstToPublishTomorrowWins()
+  public void FetchNettoPriceList_SensorWithoutPrices_Empty()
   {
-    // 14:11: Awattar (hourly) and Energy-Charts (15 min) already had tomorrow, smartENERGY not.
-    var today = new DateTime(2026, 10, 23, 0, 0, 0);
-    var tomorrow = today.AddDays(1);
-    // [smartENERGY, Awattar, Energy-Charts]
-    Assert.Equal(1, PriceManager.FurthestSource([today, tomorrow, tomorrow]));   // tie → earlier in the list
-    Assert.Equal(2, PriceManager.FurthestSource([today, today, tomorrow]));      // only Energy-Charts has tomorrow
-    Assert.Equal(0, PriceManager.FurthestSource([today, null, today]));          // no data counts as nothing, tie → first
-    Assert.Null(PriceManager.FurthestSource([null, null]));
-    Assert.Null(PriceManager.FurthestSource([]));
+    var ha = new FakeHa();
+    Assert.Equal(0, PriceManager.FetchNettoPriceList(null).Count);
+    Assert.Equal(0, PriceManager.FetchNettoPriceList(ha.Entity("sensor.spot_market_price")).Count);                  // HA still starting
+    Assert.Equal(0, PriceManager.FetchNettoPriceList(ha.Entity("sensor.spot_market_price", "unavailable")).Count);   // no price for now: no attributes either
+    var empty = ha.Entity("sensor.spot_market_price", "0.1");
+    ha.Attributes[empty.EntityId] = """{"data":[]}""";
+    Assert.Equal(0, PriceManager.FetchNettoPriceList(empty).Count);
   }
 
   [Fact]

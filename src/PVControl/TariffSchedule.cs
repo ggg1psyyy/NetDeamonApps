@@ -8,7 +8,7 @@ namespace NetDeamon.apps.PVControl
   public enum ImportTariff { Market, Fixed }
 
   /// <summary>The feed-in price: the import market price (scaled with the export settings), a fixed price, or its own
-  /// market price entities (<see cref="PVConfig.CurrentExportPriceEntities"/>).</summary>
+  /// market price (<see cref="PVConfig.CurrentExportPriceEntity"/>).</summary>
   public enum ExportTariff { SameAsImport, Fixed, Market }
 
   /// <summary>
@@ -204,12 +204,12 @@ namespace NetDeamon.apps.PVControl
     /// <param name="tariff">The tariff.</param>
     /// <param name="hasFixedEntity">ExportPriceFixedEntity is set.</param>
     /// <param name="fixedValue">ExportPriceFixedValue.</param>
-    /// <param name="marketEntities">Number of CurrentExportPriceEntities.</param>
+    /// <param name="hasMarketEntity">CurrentExportPriceEntity is set.</param>
     /// <returns>The missing settings; null if it can be priced.</returns>
-    public static string? ExportMissing(ExportTariff tariff, bool hasFixedEntity, float fixedValue, int marketEntities) => tariff switch
+    public static string? ExportMissing(ExportTariff tariff, bool hasFixedEntity, float fixedValue, bool hasMarketEntity) => tariff switch
     {
       ExportTariff.Fixed when !hasFixedEntity && fixedValue <= 0 => "ExportPriceFixedEntity or ExportPriceFixedValue",
-      ExportTariff.Market when marketEntities == 0 => "CurrentExportPriceEntities",
+      ExportTariff.Market when !hasMarketEntity => "CurrentExportPriceEntity",
       _ => null,
     };
   }

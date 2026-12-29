@@ -12,6 +12,9 @@ public sealed class FakeHa : IHaContext
   /// <summary>The states by entity id; null or missing = no state.</summary>
   public Dictionary<string, string?> States { get; } = [];
 
+  /// <summary>The attributes by entity id, as JSON; missing = none.</summary>
+  public Dictionary<string, string> Attributes { get; } = [];
+
   /// <summary>The services called, in order.</summary>
   public List<(string Domain, string Service, object? Data)> Calls { get; } = [];
 
@@ -25,7 +28,11 @@ public sealed class FakeHa : IHaContext
   }
 
   public EntityState? GetState(string entityId) =>
-    States.GetValueOrDefault(entityId) is { } state ? new EntityState { EntityId = entityId, State = state } : null;
+    States.GetValueOrDefault(entityId) is { } state ? new EntityState
+    {
+      EntityId = entityId, State = state,
+      AttributesJson = Attributes.TryGetValue(entityId, out var json) ? JsonDocument.Parse(json).RootElement : null,
+    } : null;
   public IObservable<Event> Events => Observable.Empty<Event>();
   public IObservable<StateChange> StateAllChanges() => Observable.Empty<StateChange>();
   public IReadOnlyList<Entity> GetAllEntities() => [];

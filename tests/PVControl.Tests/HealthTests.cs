@@ -73,18 +73,18 @@ public class HealthTests
   [Fact]
   public void Notice_BetweenOkAndDegraded_TheWorstCounts()
   {
-    // Live 2026-12-23: one of two price sources without data (its API down) read "degraded" although nothing was worse.
-    HealthIssue fallback = new("price_source", HealthLevel.notice, "Price source a has no data, using b");
+    // A configured fallback took over: nothing worse (live 2026-12-23 a price source; read "degraded" until then).
+    HealthIssue fallback = new("import_counter", HealthLevel.notice, "Import counter a failed — using b");
     Assert.Equal(["ok", "notice", "degraded", "error"], System.Enum.GetNames<HealthLevel>());   // the order is the rank
     var m = Monitor();
     m.Evaluate(T0, [fallback]);
     Assert.Equal(HealthLevel.notice, m.Evaluate(T0.AddSeconds(30), [fallback, SocHeld]).Level);
     var s = m.Evaluate(T0.AddSeconds(60), [fallback, SocHeld]);
     Assert.Equal(HealthLevel.degraded, s.Level);
-    Assert.Equal(["soc", "price_source"], s.Issues.Select(i => i.Key));
+    Assert.Equal(["soc", "import_counter"], s.Issues.Select(i => i.Key));
     // Published as degraded by the version before: this one's level from its first cycle on.
     var restarted = Monitor();
-    restarted.Restore(T0, [new("price_source", HealthLevel.degraded, "Price source a has no data, using b", T0.AddHours(-1))]);
+    restarted.Restore(T0, [new("import_counter", HealthLevel.degraded, "Import counter a failed — using b", T0.AddHours(-1))]);
     Assert.Equal(HealthLevel.notice, restarted.Evaluate(T0.AddSeconds(15), [fallback]).Level);
   }
 
@@ -130,34 +130,18 @@ public class HealthTests
     Assert.Equal(HealthLevel.error, HealthChecks.BatterySoC(false, true, T0).Single().Level);
   }
 
-  const string Used = "sensor.epex_spot_data_market_price";
-
-  [Fact]
-  public void Prices_Live20261021_SourceDisabled_AnotherWorks_Notice()
-  {
-    // _3 belonged to the disabled ENTSO-E entry: no data at all.
-    var issue = HealthChecks.ImportPrices(T0, ["sensor.epex_spot_data_market_price_3"], Used, new DateTime(2026, 10, 22, 0, 0, 0)).Single();
-    Assert.Equal("price_source", issue.Key);
-    Assert.Equal(HealthLevel.notice, issue.Level);
-  }
-
-  [Fact]
-  public void Prices_OtherSourceThanFirstUsed_NoIssue() =>
-    // All sources have data, the used one isn't the first in the list (it reaches further): fine.
-    Assert.Empty(HealthChecks.ImportPrices(T0, [], "sensor.epex_spot_data_market_price_4", new DateTime(2026, 10, 23, 0, 0, 0)));
-
   [Fact]
   public void Prices_NoneForNow_Error()
   {
-    Assert.Equal(HealthLevel.error, HealthChecks.ImportPrices(T0, [], Used, T0.Date.AddHours(13)).Single().Level);
-    Assert.Equal(HealthLevel.error, HealthChecks.ImportPrices(T0, ["a", "b"], null, null).Single().Level);
+    Assert.Equal(HealthLevel.error, HealthChecks.ImportPrices(T0, true, T0.Date.AddHours(13)).Single().Level);
+    Assert.Equal(HealthLevel.error, HealthChecks.ImportPrices(T0, false, null).Single().Level);
   }
 
   [Fact]
-  public void Prices_NoSourceButHeldCoverNow_DegradedNotError()
+  public void Prices_SensorWithoutDataButHeldCoverNow_DegradedNotError()
   {
-    // 2026-11-17 09:14: both sources renamed in HA, the day's prices held until midnight.
-    var issue = HealthChecks.ImportPrices(T0, ["a", "b"], null, T0.Date.AddDays(1)).Single();
+    // 2026-11-17 09:14: the price sensors renamed in HA, the day's prices held until midnight.
+    var issue = HealthChecks.ImportPrices(T0, false, T0.Date.AddDays(1)).Single();
     Assert.Equal(HealthLevel.degraded, issue.Level);
     Assert.Contains("last known prices", issue.Message);
   }
@@ -166,9 +150,9 @@ public class HealthTests
   public void Prices_TomorrowMissingAfter16()
   {
     var todayOnly = new DateTime(2026, 10, 22, 0, 0, 0);
-    Assert.Empty(HealthChecks.ImportPrices(T0.Date.AddHours(15.9), [], Used, todayOnly));
-    Assert.Equal("prices_tomorrow", HealthChecks.ImportPrices(T0.Date.AddHours(16), [], Used, todayOnly).Single().Key);
-    Assert.Empty(HealthChecks.ImportPrices(T0.Date.AddHours(16), [], Used, todayOnly.AddDays(1)));
+    Assert.Empty(HealthChecks.ImportPrices(T0.Date.AddHours(15.9), true, todayOnly));
+    Assert.Equal("prices_tomorrow", HealthChecks.ImportPrices(T0.Date.AddHours(16), true, todayOnly).Single().Key);
+    Assert.Empty(HealthChecks.ImportPrices(T0.Date.AddHours(16), true, todayOnly.AddDays(1)));
   }
 
   [Fact]

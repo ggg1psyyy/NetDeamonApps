@@ -140,13 +140,12 @@ namespace NetDeamon.apps.PVControl
         waitSeconds++;
       }
 
-      // The prices: at a start with HA itself still starting the price sensors may have no data yet — wait for them a
-      // while, then go on with the held prices (health shows it); each cycle reads the sensors again.
+      // The prices: at a start with HA itself still starting the price sensor may have no data yet — wait for it a
+      // while, then go on with the held prices (health shows it); each cycle reads the sensor again.
       for (int s = 0; s < (int)PriceWaitAtStart.TotalSeconds && !HasPriceData(); s++)
       {
         if (s % 30 == 0)
-          PVCC_Logger.LogWarning("Waiting for price data from {Entities} ({Seconds}s so far)",
-            string.Join(", ", PVCC_Config.CurrentImportPriceEntities?.Select(e => e.EntityId) ?? []), s);
+          PVCC_Logger.LogWarning("Waiting for price data from {Entity} ({Seconds}s so far)", PVCC_Config.CurrentImportPriceEntity.EntityId, s);
         await Task.Delay(1000, cancellationToken);
       }
       if (!HasPriceData())
@@ -396,7 +395,7 @@ namespace NetDeamon.apps.PVControl
           PVCC_Config.ImportPriceFixedEntity is not null, PVCC_Config.ImportPriceFixedValue));
       if (entity.EntityId == _exportTariffEntity.EntityId)
         await ChooseTariffAsync(entity, _house.Prices.ExportTariffs, newState, t => TariffSources.ExportMissing(t,
-          PVCC_Config.ExportPriceFixedEntity is not null, PVCC_Config.ExportPriceFixedValue, PVCC_Config.CurrentExportPriceEntities?.Count ?? 0));
+          PVCC_Config.ExportPriceFixedEntity is not null, PVCC_Config.ExportPriceFixedValue, PVCC_Config.CurrentExportPriceEntity is not null));
       if (entity.EntityId == _tariffApplyNowEntity.EntityId && newState == "press")   // a button: payload PRESS
         await ApplyTariffsNowAsync();
       if (entity.EntityId == _overrideModeEntity.EntityId && entity.State is not null)
@@ -550,10 +549,6 @@ namespace NetDeamon.apps.PVControl
     #region Price publication
     private Entity? _pricePublicationEntity;
     private readonly PricePublicationTracker _pricePublication = new();
-    /// <summary>The same per price source (entity id): which provider delivers tomorrow first — HA's recorder doesn't keep their price lists.</summary>
-    private readonly Dictionary<string, PricePublicationTracker> _sourcePublication = new();
-    private PricePublicationTracker SourceTracker(string entityId) =>
-      _sourcePublication.TryGetValue(entityId, out var t) ? t : _sourcePublication[entityId] = new();
     private DateTime _pricePublicationPublished;
 
     /// <summary>Restores the recorded price publication times from the sensor's "days" attribute after a restart.</summary>
@@ -567,12 +562,6 @@ namespace NetDeamon.apps.PVControl
         _pricePublication.Restore(days.EnumerateArray().Select(d => new PricePublication(
           DateTime.Parse(d.GetProperty("day").GetString()!, CultureInfo.InvariantCulture),
           DateTime.Parse(d.GetProperty("published_at").GetString()!, CultureInfo.InvariantCulture))));
-        foreach (var d in days.EnumerateArray())
-          if (d.TryGetProperty("sources", out var sources) && sources.ValueKind == System.Text.Json.JsonValueKind.Object)
-            foreach (var source in sources.EnumerateObject())
-              SourceTracker(source.Name).Restore([new PricePublication(
-                DateTime.Parse(d.GetProperty("day").GetString()!, CultureInfo.InvariantCulture),
-                DateTime.Parse(source.Value.GetString()!, CultureInfo.InvariantCulture))]);
       }
       catch (Exception ex)
       {
@@ -589,12 +578,6 @@ namespace NetDeamon.apps.PVControl
       bool changed = _pricePublication.Observe(now, until);
       if (changed)
         PVCC_Logger.LogInformation("Tomorrow's prices published (in PVControl's price list at {Time:HH:mm:ss})", now);
-      foreach (var source in PVCC_Config.CurrentImportPriceEntities)
-        if (SourceTracker(source.EntityId).Observe(now, PriceManager.DataEnd(source)))
-        {
-          changed = true;
-          PVCC_Logger.LogInformation("Tomorrow's prices from {Source} at {Time:HH:mm:ss}", source.EntityId, now);
-        }
       if (!changed && now - _pricePublicationPublished < TimeSpan.FromMinutes(5))
         return;
       _pricePublicationPublished = now;
@@ -608,10 +591,6 @@ namespace NetDeamon.apps.PVControl
         {
           day = d.Day.ToString("yyyy-MM-dd"),
           published_at = d.PublishedAt.ToISO8601(),
-          // When each source first covered tomorrow (only sources seen without it that day).
-          sources = _sourcePublication
-            .Where(s => s.Value.Days.Any(x => x.Day == d.Day))
-            .ToDictionary(s => s.Key, s => s.Value.Days.First(x => x.Day == d.Day).PublishedAt.ToISO8601()),
         }).ToList(),
       });
     }
@@ -1158,8 +1137,8 @@ namespace NetDeamon.apps.PVControl
     // Set by the settle 2 minutes after the start (the store may only be created later, after the price wait).
     private volatile bool _startSettled;
 
-    /// <summary>A configured import price sensor has price data.</summary>
-    private static bool HasPriceData() => PVCC_Config.CurrentImportPriceEntity is not null;
+    /// <summary>The import price sensor has price data.</summary>
+    private static bool HasPriceData() => PriceManager.FetchNettoPriceList(PVCC_Config.CurrentImportPriceEntity).Count > 0;
 
     /// <summary>The second re-read; only after it a total HA still has no number for is a new one — with the re-read still
     /// running, a total whose state it was about to correct started at 0 (review 2026-12-22).</summary>
@@ -1410,10 +1389,7 @@ namespace NetDeamon.apps.PVControl
           PVCC_Config.CurrentGridPowerEntity, PVCC_Config.CurrentHouseLoadEntity, PVCC_Config.CurrentPVPowerEntity }
         .Where(e => e is not null && Unavailable(e)).Select(e => e!.EntityId).ToList()));
 
-      var prices = _house.Prices.PriceListImport;
-      issues.AddRange(HealthChecks.ImportPrices(now,
-        PVCC_Config.CurrentImportPriceEntities.Where(e => PriceManager.DataEnd(e) is null).Select(e => e.EntityId).ToList(),
-        PVCC_Config.CurrentImportPriceEntity?.EntityId, prices.Count > 0 ? prices.Max(p => p.EndTime) : null));
+      issues.AddRange(HealthChecks.ImportPrices(now, HasPriceData(), _house.Prices.PriceListImport.End));
 
       issues.AddRange(HealthChecks.Forecasts(_house.Prediction_Load.DataOK, _house.Prediction_PV.DataOK,
         PVCC_Config.ForecastPVEnergyTodayEntities.Concat(PVCC_Config.ForecastPVEnergyTomorrowEntities)
@@ -2230,8 +2206,8 @@ namespace NetDeamon.apps.PVControl
     /// <returns>One message per missing entity; none = fine.</returns>
     public static IEnumerable<string> ConfigurationErrors(PVConfig config)
     {
-      if (config.CurrentImportPriceEntities is not { Count: > 0 })
-        yield return "CurrentImportPriceEntities lists no price sensor";
+      if (config.CurrentImportPriceEntity is null)
+        yield return "CurrentImportPriceEntity is not configured";
       if (config.CurrentPVPowerEntity is null)
         yield return "CurrentPVPowerEntity is not configured";
       if (config.TodayPVEnergyEntity is null)

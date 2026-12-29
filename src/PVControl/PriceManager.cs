@@ -8,7 +8,7 @@ namespace NetDeamon.apps.PVControl
 {
   /// <summary>
   /// Builds and caches the three price lists (netto, import brutto, export brutto) from the
-  /// Home Assistant EPEX Spot entity and the tariff configuration. All per-list query methods
+  /// market price sensor (<see cref="PVConfig.CurrentImportPriceEntity"/>) and the tariff configuration. All per-list query methods
   /// live on <see cref="PriceList"/> itself.
   /// </summary>
   public class PriceManager
@@ -42,8 +42,8 @@ namespace NetDeamon.apps.PVControl
       catch (System.Exception ex) { PVCC_Logger.LogWarning("Held prices not saved: {Message}", ex.Message); }
     }
 
-    /// <summary>Fetches the netto prices again; the quarters no source gives any more are held
-    /// (<see cref="PriceList.MergeHeld"/> — a source failing never empties the list).</summary>
+    /// <summary>Fetches the netto prices again; the quarters the price sensor doesn't give any more are held
+    /// (<see cref="PriceList.MergeHeld"/> — a failing sensor never empties the list).</summary>
     /// <param name="now">Current time.</param>
     /// <returns>True if they differ from the ones held so far (the price entities change state every quarter and with
     /// every fetch; a replan is only worth a real change).</returns>
@@ -65,7 +65,7 @@ namespace NetDeamon.apps.PVControl
     /// <summary>Netto prices from a price entity's "data" attribute (ha_epex_spot format), quarter-hourly.</summary>
     /// <param name="sourceEntity">Price entity; null gives an empty list.</param>
     /// <returns>The prices in time order; empty without valid data.</returns>
-    private static PriceList FetchNettoPriceList(Entity? sourceEntity)
+    public static PriceList FetchNettoPriceList(Entity? sourceEntity)
     {
       if (sourceEntity is not null && sourceEntity.TryGetJsonAttribute("data", out JsonElement data)
           && data.Deserialize<System.Collections.Generic.List<PriceTableEntry>>()
@@ -75,26 +75,6 @@ namespace NetDeamon.apps.PVControl
           .NormalizeToQuarterHourly();
       }
       return new PriceList();
-    }
-
-    /// <summary>End of the price data of a source.</summary>
-    /// <param name="sourceEntity">Price entity with a "data" attribute.</param>
-    /// <returns>Latest EndTime; null without valid data.</returns>
-    public static System.DateTime? DataEnd(Entity? sourceEntity) =>
-      sourceEntity is not null && sourceEntity.TryGetJsonAttribute("data", out JsonElement data)
-        && data.Deserialize<System.Collections.Generic.List<PriceTableEntry>>() is { Count: > 0 } list
-        ? list.Max(p => p.EndTime) : null;
-
-    /// <summary>Which price source to use: the one whose data reaches furthest (tie: the earlier one).</summary>
-    /// <param name="dataEnds">End of each source's data (<see cref="DataEnd"/>), in configured order.</param>
-    /// <returns>Index of the source; null if none has data.</returns>
-    public static int? FurthestSource(System.Collections.Generic.IReadOnlyList<System.DateTime?> dataEnds)
-    {
-      int? best = null;
-      for (int i = 0; i < dataEnds.Count; i++)
-        if (dataEnds[i] is { } end && (best is null || end > dataEnds[best.Value]!.Value))
-          best = i;
-      return best;
     }
 
     /// <summary>A price list's price at a time as a sensor state: the number (invariant), or "unknown" where no entry
@@ -207,7 +187,7 @@ namespace NetDeamon.apps.PVControl
     }
 
     /// <summary>A fixed price in every quarter of today and tomorrow and of the market list (so it reconciles with the
-    /// market's quarters): a fixed price needs no market — an empty or outdated market list (every source dead past
+    /// market's quarters): a fixed price needs no market — an empty or outdated market list (the price sensor dead past
     /// midnight) still prices now (<see cref="PriceList.Quarters"/>, <see cref="PriceList.MergeHeld"/>).</summary>
     /// <param name="market">The market list (its quarters).</param>
     /// <param name="today">Today's midnight.</param>

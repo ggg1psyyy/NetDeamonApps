@@ -152,7 +152,9 @@ namespace NetDeamon.apps.PVControl
         return NetDeamon.AppFiles.PathOf(DBLocation, typeof(PVConfig).Assembly);
       }
     }
-    public List<Entity> CurrentImportPriceEntities { get; set; } = null!;
+    /// <summary>The market price, netto, €/kWh: its attribute "data" lists the published prices (ha_epex_spot's format). One
+    /// sensor — which source it takes them from is decided in HA (a template sensor over the epex_spot sensors).</summary>
+    public Entity CurrentImportPriceEntity { get; set; } = null!;
     public float ImportPriceMultiplier { get; set; } = default;
     public float ImportPriceAddition { get; set; } = default;
     public float ImportPriceNetwork { get; set; } = default;
@@ -184,7 +186,8 @@ namespace NetDeamon.apps.PVControl
     /// <summary>Added to the fixed feed-in price (<see cref="ExportPriceFixedEntity"/> or <see cref="ExportPriceFixedValue"/>),
     /// €/kWh; negative = a deduction (the source gives a reference value, the contract pays less).</summary>
     public float ExportPriceFixedAddition { get; set; } = default;
-    public List<Entity>? CurrentExportPriceEntities { get; set; }
+    /// <summary>The market price of the export tariff <see cref="ExportTariff.Market"/>, as <see cref="CurrentImportPriceEntity"/>.</summary>
+    public Entity? CurrentExportPriceEntity { get; set; }
     public float ExportPriceMultiplier { get; set; } = default;
     public float ExportPriceAddition { get; set; } = default;
     public float ExportPriceNetwork { get; set; } = default;
@@ -209,17 +212,6 @@ namespace NetDeamon.apps.PVControl
     public int MaxBatteryChargeCurrrentValue { get; set; }
     public Entity MinBatterySoCEntity { get; set; } = null!;
     public int MinBatterySoCValue { get; set; } = default;
-    /// <summary>The entity in <see cref="CurrentImportPriceEntities"/> whose price data reaches
-    /// furthest — all sources are equal, the first to publish tomorrow wins (see
-    /// <see cref="PriceManager.FurthestSource"/>).</summary>
-    public Entity? CurrentImportPriceEntity => FurthestPriceEntity(CurrentImportPriceEntities);
-    /// <summary>Same as <see cref="CurrentImportPriceEntity"/> for <see cref="CurrentExportPriceEntities"/>.
-    /// Only used for the export tariff <see cref="ExportTariff.Market"/>.</summary>
-    public Entity? CurrentExportPriceEntity => FurthestPriceEntity(CurrentExportPriceEntities);
-
-    static Entity? FurthestPriceEntity(List<Entity>? entities) =>
-      entities is null ? null
-      : PriceManager.FurthestSource(entities.Select(PriceManager.DataEnd).ToList()) is { } i ? entities[i] : null;
     /// <summary>The battery's highest charge current, A: the entity's state, else <see cref="MaxBatteryChargeCurrrentValue"/>,
     /// else 10 A (the config keys keep their spelling — a renamed key would fall back silently).</summary>
     public int MaxBatteryChargeA

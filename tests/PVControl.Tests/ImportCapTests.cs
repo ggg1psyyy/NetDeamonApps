@@ -716,6 +716,19 @@ public class HaFilesTests
   /// <summary>One of PVControl's HA files (its text).</summary>
   private static string HaFile(string name) => System.IO.File.ReadAllText(System.IO.Path.Combine(ConfigKeys.Root(), "src", "PVControl", "HA", name));
 
+  /// <summary>The automation that fetches tomorrow's prices stops once the sensor PVControl reads has them (the condition
+  /// itself was rendered against the live HA).</summary>
+  [Fact]
+  public void PriceFetch_WaitsForThePriceSensorPVControlReads()
+  {
+    foreach (var config in ConfigKeys.Files("PVControl"))
+    {
+      var sensor = System.Text.RegularExpressions.Regex.Match(System.IO.File.ReadAllText(config), @"^  CurrentImportPriceEntity: (\S+)", System.Text.RegularExpressions.RegexOptions.Multiline);
+      Assert.True(sensor.Success, config);
+      Assert.Contains($"state_attr('{sensor.Groups[1].Value}', 'data')", HaFile("PriceFetch.yaml"));
+    }
+  }
+
   [Fact]
   public void Health_NoMessageBetweenOkAndNotice()
   {

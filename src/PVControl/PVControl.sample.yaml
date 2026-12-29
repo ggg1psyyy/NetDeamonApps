@@ -3,15 +3,11 @@
 NetDeamon.apps.PVControl.PVConfig:
   # config entries marked with '***' are required
 
-  # Market Price entities of the epex_spot integration (the raw EPEX price, list in the `data` attribute;
-  # markup, network fee and tax are added below — the integration's surcharge/tax stay 0)
-  # *** ha_epex_spot https://github.com/mampfes/ha_epex_spot
-  # Several sources (they fail sometimes, and publish tomorrow at different times): all are equal,
-  # the one whose data reaches furthest is used — whichever publishes tomorrow first wins; on a tie
-  # the earlier one in the list. ImportPriceResolution below applies to every source.
-  CurrentImportPriceEntities:
-    - sensor.extern_epex_spot_data_market_price     # Energy-Charts, 15 min
-    - sensor.extern_epex_spot_data_market_price_2   # ENTSO-E Transparency, 15 min
+  # *** The market price (netto, €/kWh): one sensor with the day's prices in the attribute `data` (a list of start_time,
+  # end_time, price_per_kwh — the format of the ha_epex_spot integration, https://github.com/mampfes/ha_epex_spot; its
+  # surcharge/tax stay 0: markup, network fee and tax are added below). Several sources: a template sensor in HA that
+  # passes on the one whose data reaches furthest.
+  CurrentImportPriceEntity: sensor.spot_market_price
   ImportPriceMultiplier: 1.0
   ImportPriceAddition: 0.015833   # Hofer Grünstrom Spot: 1.583 ct/kWh netto on the market price
   ImportPriceNetwork: 0.07992
@@ -71,7 +67,7 @@ NetDeamon.apps.PVControl.PVConfig:
   # Export (feed-in) tariff, the default (as ImportTariffDefault, select.pv_control_export_tariff):
   #   SameAsImport = the import market price, scaled with the export settings below
   #   Fixed        = a fixed feed-in price as paid (ExportPriceFixedEntity takes priority over ExportPriceFixedValue)
-  #   Market       = its own market price, CurrentExportPriceEntities (fallback list, like import), scaled below
+  #   Market       = its own market price, CurrentExportPriceEntity (a sensor like CurrentImportPriceEntity), scaled below
   ExportTariffDefault: SameAsImport
   # Hofer Grünstrom Sonne: the Referenzmarktwert PV less a deduction. Source: the running month's estimate, low end
   # (HACS integration ha-referenzmarktwert); ExportPriceFixedValue only while the entity is unavailable (Nov 2026).
@@ -79,8 +75,7 @@ NetDeamon.apps.PVControl.PVConfig:
   ExportPriceFixedEntity: sensor.extern_referenzmarktwert_pv_estimate_running_month_low
   ExportPriceFixedValue: 0.234
   ExportPriceFixedAddition: -0.019
-  # CurrentExportPriceEntities:
-  #   - sensor.epex_spot_data_price_2
+  # CurrentExportPriceEntity: sensor.epex_spot_data_price_2
   ExportPriceMultiplier: 0.8
   ExportPriceAddition: 0.0
   ExportPriceNetwork: 0.0

@@ -204,13 +204,13 @@ public class RunningTotalsTests : IDisposable
     var ha = new FakeHa();   // still starting: every entity without a state
     var config = new PVConfig
     {
-      CurrentImportPriceEntities = [new Entity(ha, "sensor.epex_a"), new Entity(ha, "sensor.epex_b")],
+      CurrentImportPriceEntity = new Entity(ha, "sensor.spot_market_price"),
       CurrentPVPowerEntity = new Entity(ha, "sensor.pv_power"),
       TodayPVEnergyEntity = new Entity(ha, "sensor.pv_today"),
     };
-    Assert.Null(config.CurrentImportPriceEntity);        // no price data yet: none reaches anywhere
+    Assert.Equal(0, PriceManager.FetchNettoPriceList(config.CurrentImportPriceEntity).Count);   // no price data yet
     Assert.Empty(NetDeamon.apps.PVControl.PVControl.ConfigurationErrors(config));
-    config.CurrentImportPriceEntities = [];
+    config.CurrentImportPriceEntity = null!;
     Assert.Single(NetDeamon.apps.PVControl.PVControl.ConfigurationErrors(config));   // the real configuration error stays one
   }
 }

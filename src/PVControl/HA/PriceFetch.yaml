@@ -2,7 +2,9 @@ alias: PV Control - Fetch tomorrow's prices
 description: >-
   The day-ahead auction results are out ~12:45; the epex_spot integration polls its sources on its
   own schedule and often only shows tomorrow ~14:00. From 12:45 this asks all sources every 5 min
-  (epex_spot.fetch_data) until one of PV Control's price entities reaches the end of tomorrow.
+  (epex_spot.fetch_data) until sensor.spot_market_price, the price sensor PV Control reads, reaches the
+  end of tomorrow. One call per source, in parallel: a single call without device_id asks them one after
+  another and stops at the first one that fails.
 triggers:
   - trigger: time_pattern
     minutes: /5
@@ -12,11 +14,23 @@ conditions:
     before: "16:00:00"
   - condition: template
     value_template: >-
-      {% set ents = ['sensor.extern_epex_spot_data_market_price', 'sensor.extern_epex_spot_data_market_price_2'] %}
-      {%- set ns = namespace(until='') %}
-      {%- for e in ents %}{% set d = state_attr(e, 'data') %}{% if d %}{% set last = d[-1].end_time | string %}{% if last > ns.until %}{% set ns.until = last %}{% endif %}{% endif %}{% endfor %}
-      {{ ns.until == '' or as_datetime(ns.until) < today_at() + timedelta(days=2) }}
+      {% set d = state_attr('sensor.spot_market_price', 'data') %}
+      {{ not d or as_datetime(d[-1].end_time | string) < today_at() + timedelta(days=2) }}
 actions:
-  - action: epex_spot.fetch_data
-    data: {}
+  - parallel:
+      - alias: ENTSO-E
+        action: epex_spot.fetch_data
+        continue_on_error: true
+        data:
+          device_id: "{{ device_id('sensor.extern_epex_spot_data_market_price_2') }}"
+      - alias: SMARD
+        action: epex_spot.fetch_data
+        continue_on_error: true
+        data:
+          device_id: "{{ device_id('sensor.extern_epex_spot_data_smard_de_market_price') }}"
+      - alias: Hofer
+        action: epex_spot.fetch_data
+        continue_on_error: true
+        data:
+          device_id: "{{ device_id('sensor.extern_epex_spot_data_hofer_market_price') }}"
 mode: single

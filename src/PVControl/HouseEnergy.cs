@@ -136,9 +136,8 @@ namespace NetDeamon.apps.PVControl
       {
         if (sensor is not null) sensor.StateChanges().SubscribeAsync(async _ => await UserStateChanged(sensor));
       }
-      // Every candidate price entity (not just the one currently resolved as "active"), so failover to/from a fallback
-      // provider is picked up live instead of only after a restart; their attributes too (the price list is one).
-      foreach (var priceEntity in PVCC_Config.CurrentImportPriceEntities.Concat(PVCC_Config.CurrentExportPriceEntities ?? []))
+      // The price sensors with their attributes (the price list is one).
+      foreach (var priceEntity in new[] { PVCC_Config.CurrentImportPriceEntity, PVCC_Config.CurrentExportPriceEntity }.OfType<Entity>())
         priceEntity.StateAllChanges().SubscribeAsync(async _ => await UserStateChanged(priceEntity));
       foreach (var sensor in new[] { PVCC_Config.CurrentBatteryPowerEntity, PVCC_Config.CurrentPVPowerEntity, PVCC_Config.CurrentHouseLoadEntity,
                  PVCC_Config.CurrentGridPowerEntity, PVCC_Config.DailyExportEnergyEntity, PVCC_Config.DailyImportEnergyEntity, PVCC_Config.BatteryInputEnergyEntity })
@@ -304,11 +303,10 @@ namespace NetDeamon.apps.PVControl
     /// <param name="entity">The changed entity.</param>
     private async Task UserStateChanged(Entity entity)
     {
-      if (PVCC_Config.CurrentImportPriceEntities.Any(e => e.EntityId == entity.EntityId)
-        || (PVCC_Config.CurrentExportPriceEntities?.Any(e => e.EntityId == entity.EntityId) ?? false))
+      if (entity.EntityId == PVCC_Config.CurrentImportPriceEntity.EntityId || entity.EntityId == PVCC_Config.CurrentExportPriceEntity?.EntityId)
       {
-        // The price entities change state every quarter and with every fetch; only prices that really
-        // differ (a new day published, a provider failover) are worth every load's full rescan.
+        // The price sensor changes state every quarter and with every fetch; only prices that really
+        // differ (a new day published) are worth every load's full rescan.
         if (Prices.UpdatePriceList(DateTime.Now))
           RequestReplan("prices updated");
       }
@@ -1408,7 +1406,7 @@ namespace NetDeamon.apps.PVControl
       LoadSchedulingDecision.FloorHold(LoadSchedulingDecision.LiveLoadHold(WithoutPrices(planned, priceNow), fromGridLoadDrawing),
         enforced, socPct, floorPct, deficit);
 
-    /// <summary>The plan's state, or plain normal when no import price covers now (every source without data and nothing
+    /// <summary>The plan's state, or plain normal when no import price covers now (the price sensor without data and nothing
     /// held, <see cref="PriceList.MergeHeld"/>): the plan then priced the grid at 0 € and would charge from it.</summary>
     /// <param name="planned">The plan's state.</param>
     /// <param name="priceNow">Whether an import price covers now.</param>
