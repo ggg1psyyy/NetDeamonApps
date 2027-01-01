@@ -140,4 +140,54 @@ public class DpKeepModeTests
     Assert.Equal(InverterModes.grid_only, BatteryDpPlanner.Plan(input, new DpOptions(KeepModeEur: 0)).Slots[0].Mode);
     Assert.Equal(InverterModes.normal, BatteryDpPlanner.Plan(input, new DpOptions()).Slots[0].Mode);
   }
+
+  // ── Feed-in first at PV ≈ load (live 2027-01-01 10:45: export 17.8 ct, import 26.5 ct fixed, 30 Wh surplus) ──────
+
+  /// <summary>The snapshot at a time of its day, with a mode running.</summary>
+  static SimulationInput NewYear(int hour, int minute, InverterModes running)
+  {
+    var snap = Snap("forecast_snapshot_2027-01-01_1045.json.gz");
+    return (snap with { StartTime = snap.StartTime.Date.AddHours(hour).AddMinutes(minute), CurrentMode = running }).ToInput();
+  }
+
+  /// <summary>Storing was worth 24 ct/kWh, feeding in 17.8: the running feed-in stayed because one quarter's surplus is worth under 1 ct.
+  /// (From 10:57 on the 6 Wh left are 0.03 ct, within the Wh's tie.)</summary>
+  [Fact]
+  public void FeedInRunning_GivesWayOnceStoringIsCheaper()
+  {
+    foreach (var running in new[] { InverterModes.feedin_priority, InverterModes.normal, InverterModes.grid_only })
+      foreach (int minute in new[] { 45, 48, 51, 54 })
+        Assert.True(BatteryDpPlanner.Plan(NewYear(10, minute, running), new DpOptions()).Slots[0].Mode == InverterModes.normal, $"10:{minute}, running {running}");
+  }
+
+  /// <summary>10:30–10:45 had 2 Wh of surplus: 1 Wh charged stores 0 (rounded down), so feed-in "won" by that Wh's export.</summary>
+  [Fact]
+  public void FeedIn_NotChosenForTheRoundingOfAWh()
+  {
+    for (int minute = 30; minute < 45; minute++)
+      Assert.True(BatteryDpPlanner.Plan(NewYear(10, minute, InverterModes.grid_only), new DpOptions()).Slots[0].Mode != InverterModes.feedin_priority, $"10:{minute}");
+  }
+
+  /// <summary>Where it pays (export dearer now than a kWh is worth later) feed-in is still chosen, and stays.</summary>
+  [Theory]
+  [InlineData(InverterModes.normal)]
+  [InlineData(InverterModes.feedin_priority)]
+  public void FeedIn_StillChosenWhereItPays(InverterModes running)
+  {
+    Assert.Equal(InverterModes.feedin_priority, BatteryDpPlanner.Plan(ExportUntil1130(NewYear(11, 0, running), 0.45f), new DpOptions()).Slots[0].Mode);
+  }
+
+  /// <summary>The export at a price until 11:30, then as it was.</summary>
+  static SimulationInput ExportUntil1130(SimulationInput live, float price) => live.WithPrices(live.ImportPrices,
+    new PriceList(live.ExportPrices.Select(p => new PriceTableEntry(p.StartTime, p.EndTime, p.StartTime < live.StartTime.Date.AddHours(11.5) ? price : p.Price)).ToList()),
+    live.PublishedPricesUntil);
+
+  /// <summary>A feed-in that pays little (2-3 ct/kWh, 0.3 ct a quarter) stays to the quarter's end: its last Wh are worth less than the rounding's tie.</summary>
+  [Fact]
+  public void FeedInRunning_ThatPaysALittle_StaysThroughTheQuarter()
+  {
+    foreach (int minute in new[] { 0, 3, 6, 9, 12, 13, 14, 15 })
+      Assert.True(BatteryDpPlanner.Plan(ExportUntil1130(NewYear(11, minute, InverterModes.feedin_priority), 0.275f), new DpOptions()).Slots[0].Mode
+        == InverterModes.feedin_priority, $"11:{minute}");
+  }
 }

@@ -1801,6 +1801,16 @@ on what a charge stores. Same case: 21:00 normal, 22:00 at 0.480 (3 ct) still he
 dropped a hold all night for a battery worth 0.412 against 0.37–0.41 — the battery covered the house instead
 (+1.2 ct grid over the horizon, within the rule's intent).
 
+### Feed-in first at PV ≈ load (2027-01-01)
+
+10:50, battery at its enforced 25 %: feedin_priority exported 120–160 W at 17.8 ct while a stored kWh was worth 24 ct
+(26.5 ct fixed import × the losses). Two causes, replayed on the 10:45 snapshot. The quarter before had 2 Wh of surplus
+forecast, and a charge of 1 Wh stores 0 (rounded down): feed-in "won" by that Wh's export. Then `KeepModeEur` kept it:
+30 Wh stored instead of exported are 0.2 ct, and one quarter's small surplus never reaches the 1 ct — on a dull day it could
+go on for hours. So feed-in first must beat normal by more than 1 Wh at the dearer of the two prices, and a running one gives way once
+normal is cheaper by more than that (not whenever the plan says normal: the last Wh of a quarter are worth less than the
+tie, and a feed-in that pays a little would have stopped there every quarter). The other direction keeps the 1 ct, so the two don't alternate.
+
 ### Charge targets above the quarter's limit are skipped (`PruneEqualCharges`)
 
 Every quarter and SoC state tried normal, feedin_priority, grid_only and a charge to every 2-% target on both paths —

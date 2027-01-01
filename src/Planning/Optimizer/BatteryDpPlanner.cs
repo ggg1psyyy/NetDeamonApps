@@ -13,7 +13,8 @@ namespace NetDeamon.apps.PVControl.Optimizer;
 /// <param name="KeepModeEur">In the current quarter the mode running now (normal, feedin_priority or grid_only) stays
 /// while the best action is cheaper by no more than this, € — no switching every minute between near-tied options
 /// (2026-11-03: flat 0.50 prices, 9 switches in 1.5 h at 0.1 ct apart; 2026-11-10 21:13–21:25: hold vs normal ±0.8 ct
-/// for the whole night as an extra charge quarter came and went — 4 switches at 0.1 ct, none at 1 ct).</param>
+/// for the whole night as an extra charge quarter came and went — 4 switches at 0.1 ct, none at 1 ct). Not feed-in first
+/// once normal is cheaper (2027-01-01: one quarter's small surplus is never worth 1 ct, so it stayed).</param>
 /// <param name="ChargeNowWithinQuarters">How far ahead the charge-now rule looks, quarters: a later charge further away
 /// than this stays where the plan put it, even within one price block (16 = 4 h) — a block that ends within it is one the
 /// rule applies to at all (one price throughout the look-ahead isn't; live 2026-11-17 18:00–19:25 under the fixed tariff a
@@ -428,6 +429,7 @@ public static class BatteryDpPlanner
     var fractions = times.Select(t => input.SlotFraction(t)).ToArray();
     var holdOks = times.Select(t => HoldAllowed(input, t)).ToArray();   // per whole quarter, the running one too
     var floorOnly = times.Select(t => HoldOnlyAtFloor(input, t)).ToArray();
+    var feedInTies = times.Select(t => FeedInTieEur(input, t)).ToArray();
 
     // value[i][c][s]: cheapest cost from slot i in state s to the end, c = 1 if the quarter before charged from the grid
     // (only with a ChargeStartEur or a drift band — PlanEvaluation.ChargeStopUnderBand; else one layer)
@@ -520,7 +522,8 @@ public static class BatteryDpPlanner
         for (int c = 0; c < layers; c++)
         {
           float total = rest + StartCost(a, c) + (c == 1 && a.Mode != InverterModes.force_charge ? stopPenalty : 0);
-          if (total < restOut[c] - DpOptions.TieEur) { restOut[c] = total; actionOut[c] = a; }   // a tie goes to the earlier action
+          float tie = a.Mode == InverterModes.feedin_priority ? feedInTies[i] : DpOptions.TieEur;
+          if (total < restOut[c] - tie) { restOut[c] = total; actionOut[c] = a; }   // a tie goes to the earlier action
         }
       }
     }
@@ -643,7 +646,9 @@ public static class BatteryDpPlanner
   /// <summary>
   /// The current quarter's action at the exact energy now: the best one, except that the mode running now (normal,
   /// feedin_priority, grid_only) stays while the best is cheaper by no more than <see cref="DpOptions.KeepModeEur"/> — a
-  /// hysteresis on the current quarter only, the rest of the plan stays free.
+  /// hysteresis on the current quarter only, the rest of the plan stays free. Feed-in first gives way to a normal cheaper
+  /// by more than <see cref="FeedInTieEur"/>: storing a small surplus is never worth the 1 ct in one quarter, so it kept exporting at 17.8 ct what was worth
+  /// 24 (live 2027-01-01 10:45). No flip-flop: the way back to feed-in still needs the full amount.
   /// </summary>
   private static Action FirstAction(SimulationInput input, DpOptions o, Action planned, DateTime time, int pv, int totalLoad,
     int energy, double fraction, Func<Action, int, float> restValue)
@@ -661,8 +666,19 @@ public static class BatteryDpPlanner
     if (keep.Mode == InverterModes.grid_only && !held && !HoldHere(input, time, energy, HoldAllowed(input, time), floorOnly))
       return planned;
     float Rest(Action a) => CostFrom(input, o, time, a, Flows(input, a, pv, totalLoad, energy, fraction), energy, normalFlows, restValue);
-    return Rest(keep) <= Rest(planned) + o.KeepModeEur ? keep : planned;
+    float keepEur = keep.Mode == InverterModes.feedin_priority && planned.Mode == InverterModes.normal ? FeedInTieEur(input, time) : o.KeepModeEur;
+    return Rest(keep) <= Rest(planned) + keepEur ? keep : planned;
   }
+
+  /// <summary>
+  /// Feed-in first and normal within this are a tie, €: 1 Wh at the dearer price — what a charge loses to rounding
+  /// (<see cref="SimulationInput.StoredWh"/>; at PV ≈ load feed-in "won" by it, live 2027-01-01). Feed-in must beat normal
+  /// by more, and a running one gives way to a normal cheaper by more.
+  /// </summary>
+  /// <param name="input">Simulation input (prices).</param>
+  /// <param name="time">The quarter.</param>
+  private static float FeedInTieEur(SimulationInput input, DateTime time) =>
+    Math.Max(DpOptions.TieEur, Math.Max(input.ImportPrices.GetPriceOrMean(time), input.ExportPrices.GetPriceOrMean(time)) / 1000f);
 
   /// <summary>
   /// One quarter's cost in the DP's objective, without the rest of the plan: the grid, the deviation from normal, the
